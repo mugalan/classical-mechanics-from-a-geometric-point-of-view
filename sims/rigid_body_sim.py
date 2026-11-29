@@ -3138,6 +3138,425 @@ class RigidBodySim:
             fig.show()
     
         return fig
+
+
+    def animate_body_spatial_angular_velocity_momentum(
+        self,
+        time,
+        R,
+        body_vectors,
+        *,
+        spatial_names=None,
+        units=None,
+        colors=None,
+        t_start=None,
+        t_end=None,
+        animation_step=0.05,
+        trail_step=0.10,
+        trail_memory=3.0,
+        show_trails=True,
+        frame_duration=40,
+        axis_extent=None,
+        title="Spatial and body representations",
+        height=750,
+        show=True,
+    ):
+        """
+        Animate directed arrows and their tip paths in two panels.
+    
+        Left:  spatial components, v_e = R @ v_b.
+        Right: body components, v_b.
+    
+        Parameters
+        ----------
+        time : (N,) array
+            Strictly increasing simulation times, in seconds.
+        R : (N, 3, 3) array or (3, 3) array
+            Body-to-spatial rotation matrices. A single matrix is
+            interpreted as constant throughout the simulation.
+        body_vectors : dict[str, (N, 3) array]
+            Body-component histories, for example:
+                {"Ω": Omega_body, "Π": Pi_body}
+        spatial_names : dict, optional
+            Spatial labels. Defaults include {"Ω": "ω", "Π": "π"}.
+        units : dict, optional
+            Units indexed by body label, e.g. {"Ω": "rad/s"}.
+        colors : dict, optional
+            Each entry is (spatial_color, body_color).
+        t_start, t_end : float, optional
+            Displayed simulation interval. Defaults to the full interval.
+        animation_step : float
+            Sampling interval for animation frames, in simulation seconds.
+        trail_step : float
+            Sampling interval for stored trail points, in simulation seconds.
+        trail_memory : float or None
+            Retain this many seconds of trail. None retains all history
+            from the start of the selected interval. Old points disappear;
+            this is a sliding window, not gradual fading.
+        show_trails : bool
+            Whether to draw tip paths.
+        frame_duration : float
+            Playback milliseconds per frame.
+        axis_extent : float, optional
+            Common axis limits [-axis_extent, axis_extent].
+            Automatically determined from the selected data if omitted.
+        show : bool
+            Display the figure immediately.
+    
+        Returns
+        -------
+        fig : plotly.graph_objects.Figure
+        spatial_vectors : dict[str, (N, 3) array]
+            Computed spatial histories, indexed by the original body labels.
+    
+        Notes
+        -----
+        All arrows start at the coordinate origin of their panel.
+        Quantities with different units share numerical plotting axes.
+        Coarser sampling and shorter trail_memory reduce animation size.
+        """
+    
+        # --------------------------------------------------------
+        # Validate inputs
+        # --------------------------------------------------------
+        time = np.asarray(time, dtype=float)
+    
+        if (
+            time.ndim != 1
+            or len(time) == 0
+            or not np.all(np.isfinite(time))
+            or np.any(np.diff(time) <= 0)
+        ):
+            raise ValueError("time must be finite and strictly increasing.")
+    
+        n = len(time)
+        R = np.asarray(R, dtype=float)
+    
+        if R.shape == (3, 3):
+            R = np.broadcast_to(R, (n, 3, 3))
+    
+        if R.shape != (n, 3, 3) or not np.all(np.isfinite(R)):
+            raise ValueError("R must have shape (N, 3, 3) or (3, 3).")
+    
+        if not body_vectors:
+            raise ValueError("Provide at least one body-component history.")
+    
+        body = {}
+        for name, values in body_vectors.items():
+            values = np.asarray(values, dtype=float)
+            if values.shape != (n, 3) or not np.all(np.isfinite(values)):
+                raise ValueError(f"{name!r} must be a finite (N, 3) array.")
+            body[name] = values
+    
+        for value, name in [
+            (animation_step, "animation_step"),
+            (trail_step, "trail_step"),
+        ]:
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be positive.")
+    
+        if trail_memory is not None:
+            if not np.isfinite(trail_memory) or trail_memory <= 0:
+                raise ValueError("trail_memory must be positive or None.")
+    
+        if not np.isfinite(frame_duration) or frame_duration < 0:
+            raise ValueError("frame_duration must be nonnegative.")
+    
+        # --------------------------------------------------------
+        # Convert body components to spatial components
+        # --------------------------------------------------------
+        spatial = {
+            name: np.einsum("nij,nj->ni", R, values)
+            for name, values in body.items()
+        }
+    
+        names = {"Ω": "ω", "Π": "π"}
+        if spatial_names:
+            names.update(spatial_names)
+    
+        units = {} if units is None else units
+        colors = {} if colors is None else colors
+    
+        palette = [
+            ("#1565C0", "#00897B"),  # Spatial blue; body teal
+            ("#222222", "#D81B60"),  # Spatial black; body pink
+            ("#E65100", "#7B1FA2"),
+            ("#5D4037", "#455A64"),
+        ]
+    
+        # --------------------------------------------------------
+        # Select interval and samples
+        # --------------------------------------------------------
+        start = time[0] if t_start is None else float(t_start)
+        end = time[-1] if t_end is None else float(t_end)
+    
+        selected = np.flatnonzero((time >= start) & (time <= end))
+        if selected.size == 0:
+            raise ValueError("The selected interval contains no samples.")
+    
+        first, last = selected[0], selected[-1]
+    
+        def sampled_indices(step):
+            targets = np.arange(time[first], time[last], step)
+            indices = np.searchsorted(time, targets)
+            return np.unique(
+                np.clip(np.r_[first, indices, last], first, last)
+            )
+    
+        frame_indices = sampled_indices(animation_step)
+        trail_indices = sampled_indices(trail_step)
+    
+        if axis_extent is None:
+            maximum = max(
+                np.max(np.abs(values[first:last + 1]))
+                for values in list(body.values()) + list(spatial.values())
+            )
+            extent = max(1.15 * float(maximum), 1e-3)
+        else:
+            extent = float(axis_extent)
+            if not np.isfinite(extent) or extent <= 0:
+                raise ValueError("axis_extent must be positive.")
+    
+        head_size = 0.10 * extent
+    
+        # Each item creates a shaft, cone arrowhead, and trail.
+        datasets = []
+        for j, (name, values) in enumerate(body.items()):
+            spatial_color, body_color = colors.get(
+                name, palette[j % len(palette)]
+            )
+            spatial_label = names.get(name, f"R·{name}")
+    
+            datasets.extend([
+                (
+                    spatial[name], f"{spatial_label} — spatial",
+                    spatial_color, units.get(name, ""), 1
+                ),
+                (
+                    values, f"{name} — body",
+                    body_color, units.get(name, ""), 2
+                ),
+            ])
+    
+        # --------------------------------------------------------
+        # Trace construction
+        # --------------------------------------------------------
+        def make_traces(k, initial=False):
+            if show_trails:
+                oldest = (
+                    time[first]
+                    if trail_memory is None
+                    else max(time[first], time[k] - trail_memory)
+                )
+    
+                indices = trail_indices[
+                    (trail_indices <= k)
+                    & (time[trail_indices] >= oldest)
+                ]
+                indices = np.unique(np.append(indices, k))
+            else:
+                indices = np.array([], dtype=int)
+    
+            traces = []
+    
+            for values, name, color, unit, column in datasets:
+                tip = values[k]
+                magnitude = np.linalg.norm(tip)
+    
+                shaft = go.Scatter3d(
+                    x=[0.0, tip[0]],
+                    y=[0.0, tip[1]],
+                    z=[0.0, tip[2]],
+                )
+    
+                if magnitude > 1e-12:
+                    direction = tip / magnitude
+                    head = go.Cone(
+                        x=[tip[0]], y=[tip[1]], z=[tip[2]],
+                        u=[direction[0]],
+                        v=[direction[1]],
+                        w=[direction[2]],
+                        sizeref=min(head_size, 0.3 * magnitude),
+                    )
+                else:
+                    head = go.Cone(
+                        x=[], y=[], z=[], u=[], v=[], w=[],
+                        sizeref=head_size,
+                    )
+    
+                path = values[indices]
+                trail = go.Scatter3d(
+                    x=path[:, 0],
+                    y=path[:, 1],
+                    z=path[:, 2],
+                )
+    
+                if initial:
+                    shaft.update(
+                        mode="lines",
+                        line=dict(color=color, width=7),
+                        name=name,
+                        legendgroup=name,
+                        showlegend=True,
+                        hoverinfo="skip",
+                    )
+    
+                    head.update(
+                        anchor="tip",
+                        sizemode="absolute",
+                        colorscale=[[0, color], [1, color]],
+                        showscale=False,
+                        showlegend=False,
+                        legendgroup=name,
+                        hovertemplate=(
+                            f"{name}<br>"
+                            "1: %{x:.4f}<br>"
+                            "2: %{y:.4f}<br>"
+                            "3: %{z:.4f}<br>"
+                            f"{unit}<extra></extra>"
+                        ),
+                    )
+    
+                    trail.update(
+                        mode="lines",
+                        line=dict(color=color, width=3),
+                        opacity=0.65,
+                        legendgroup=name,
+                        showlegend=False,
+                        hoverinfo="skip",
+                    )
+    
+                traces.extend([shaft, head, trail])
+    
+            return traces
+    
+        # --------------------------------------------------------
+        # Figure and animation
+        # --------------------------------------------------------
+        fig = make_subplots(
+            rows=1, cols=2,
+            specs=[[{"type": "scene"}, {"type": "scene"}]],
+            subplot_titles=["Spatial frame e", "Body frame b"],
+            horizontal_spacing=0.05,
+        )
+    
+        initial_traces = make_traces(frame_indices[0], initial=True)
+    
+        for j, dataset in enumerate(datasets):
+            column = dataset[-1]
+            for trace in initial_traces[3*j:3*j + 3]:
+                fig.add_trace(trace, row=1, col=column)
+    
+        trace_indices = list(range(len(fig.data)))
+    
+        # Frames update geometry only, retaining trace styles and
+        # legend visibility settings.
+        fig.frames = [
+            go.Frame(
+                name=str(k),
+                data=make_traces(k),
+                traces=trace_indices,
+            )
+            for k in frame_indices
+        ]
+    
+        def scene_layout(frame):
+            return dict(
+                xaxis=dict(
+                    title=f"{frame}₁ component",
+                    range=[-extent, extent], autorange=False,
+                ),
+                yaxis=dict(
+                    title=f"{frame}₂ component",
+                    range=[-extent, extent], autorange=False,
+                ),
+                zaxis=dict(
+                    title=f"{frame}₃ component",
+                    range=[-extent, extent], autorange=False,
+                ),
+                aspectmode="cube",
+                uirevision="keep-camera",
+            )
+    
+        jump_options = dict(
+            frame=dict(duration=0, redraw=True),
+            transition=dict(duration=0),
+            mode="immediate",
+        )
+    
+        fig.update_layout(
+            title=title,
+            height=height,
+            scene=scene_layout("e"),
+            scene2=scene_layout("b"),
+            margin=dict(l=10, r=10, t=80, b=160),
+    
+            legend=dict(
+                orientation="h",
+                x=0.5, xanchor="center",
+                y=-0.04, yanchor="top",
+                font=dict(size=12),
+                groupclick="togglegroup",
+                uirevision="keep-visibility",
+            ),
+    
+            updatemenus=[dict(
+                type="buttons",
+                direction="left",
+                x=0.5, xanchor="center",
+                y=-0.25, yanchor="top",
+                buttons=[
+                    dict(
+                        label="Play",
+                        method="animate",
+                        args=[None, dict(
+                            frame=dict(
+                                duration=frame_duration, redraw=True
+                            ),
+                            transition=dict(duration=0),
+                            fromcurrent=True,
+                            mode="immediate",
+                        )],
+                    ),
+                    dict(
+                        label="Pause",
+                        method="animate",
+                        args=[[None], dict(
+                            frame=dict(duration=0, redraw=False),
+                            transition=dict(duration=0),
+                            mode="immediate",
+                        )],
+                    ),
+                    dict(
+                        label="Reset",
+                        method="animate",
+                        args=[[str(frame_indices[0])], jump_options],
+                    ),
+                ],
+            )],
+    
+            sliders=[dict(
+                active=0,
+                x=0.08, len=0.84, y=-0.13,
+                currentvalue=dict(prefix="Time: ", suffix=" s"),
+                steps=[
+                    dict(
+                        label=f"{time[k]:.2f}",
+                        method="animate",
+                        args=[[str(k)], jump_options],
+                    )
+                    for k in frame_indices
+                ],
+            )],
+        )
+    
+        if show:
+            fig.show()
+    
+        return fig, spatial
+
+
+
 ######################
     
     # def runga_kutta_method(self, dt, Tmax, parameters, ICs):
