@@ -3139,7 +3139,7 @@ class RigidBodySim:
     
         return fig
 
-
+    
     def animate_body_spatial_angular_velocity_momentum(
         self,
         time,
@@ -3155,6 +3155,8 @@ class RigidBodySim:
         trail_step=0.10,
         trail_memory=3.0,
         show_trails=True,
+        show_coordinate_frames=True,
+        coordinate_frame_scale=0.70,
         frame_duration=40,
         axis_extent=None,
         title="Spatial and body representations",
@@ -3162,58 +3164,76 @@ class RigidBodySim:
         show=True,
     ):
         """
-        Animate directed arrows and their tip paths in two panels.
+        Animate body and spatial vector-component histories side by side.
     
-        Left:  spatial components, v_e = R @ v_b.
-        Right: body components, v_b.
+        Left panel
+        ----------
+        Spatial components v_e = R @ v_b, with a fixed inertial frame e
+        and a rotating body frame b.
+    
+        Right panel
+        -----------
+        Body components v_b, with a fixed coordinate frame b.
     
         Parameters
         ----------
         time : (N,) array
             Strictly increasing simulation times, in seconds.
         R : (N, 3, 3) array or (3, 3) array
-            Body-to-spatial rotation matrices. A single matrix is
-            interpreted as constant throughout the simulation.
+            Body-to-spatial rotation matrices. A single matrix is treated
+            as constant. Supply valid rotation matrices.
         body_vectors : dict[str, (N, 3) array]
             Body-component histories, for example:
                 {"Ω": Omega_body, "Π": Pi_body}
         spatial_names : dict, optional
-            Spatial labels. Defaults include {"Ω": "ω", "Π": "π"}.
+            Corresponding spatial labels. Defaults include Ω → ω, Π → π.
         units : dict, optional
-            Units indexed by body label, e.g. {"Ω": "rad/s"}.
+            Units indexed by body label.
         colors : dict, optional
-            Each entry is (spatial_color, body_color).
+            Each entry is a pair: (spatial_color, body_color).
         t_start, t_end : float, optional
-            Displayed simulation interval. Defaults to the full interval.
+            Displayed simulation interval.
         animation_step : float
-            Sampling interval for animation frames, in simulation seconds.
+            Requested sampling interval between animation frames,
+            in simulation seconds. Existing samples are used.
         trail_step : float
-            Sampling interval for stored trail points, in simulation seconds.
+            Requested sampling interval for trail points, in seconds.
         trail_memory : float or None
-            Retain this many seconds of trail. None retains all history
-            from the start of the selected interval. Old points disappear;
-            this is a sliding window, not gradual fading.
+            Retain this many simulation seconds of trail.
+            None retains all history from the selected start time.
+            Older points disappear rather than gradually fading.
         show_trails : bool
-            Whether to draw tip paths.
+            Display growing tip paths.
+        show_coordinate_frames : bool
+            Display coordinate-frame arrows.
+        coordinate_frame_scale : float
+            Coordinate-axis length as a fraction of axis_extent.
+            Must lie strictly between zero and one.
         frame_duration : float
-            Playback milliseconds per frame.
+            Playback milliseconds per displayed frame.
         axis_extent : float, optional
-            Common axis limits [-axis_extent, axis_extent].
-            Automatically determined from the selected data if omitted.
+            Common plotting limits [-axis_extent, axis_extent].
+        title : str
+            Figure title.
+        height : int
+            Figure height in pixels.
         show : bool
-            Display the figure immediately.
+            Display immediately.
     
         Returns
         -------
         fig : plotly.graph_objects.Figure
         spatial_vectors : dict[str, (N, 3) array]
-            Computed spatial histories, indexed by the original body labels.
+            Spatial histories, indexed by the original body labels.
     
         Notes
         -----
-        All arrows start at the coordinate origin of their panel.
-        Quantities with different units share numerical plotting axes.
-        Coarser sampling and shorter trail_memory reduce animation size.
+        Arrows originate at the coordinate origin of each panel.
+        Different physical quantities share numerical plotting axes;
+        angular velocity and angular momentum have different units.
+    
+        Coarser animation_step/trail_step and shorter trail_memory
+        reduce animation size and RAM use.
         """
     
         # --------------------------------------------------------
@@ -3223,7 +3243,7 @@ class RigidBodySim:
     
         if (
             time.ndim != 1
-            or len(time) == 0
+            or time.size == 0
             or not np.all(np.isfinite(time))
             or np.any(np.diff(time) <= 0)
         ):
@@ -3244,8 +3264,10 @@ class RigidBodySim:
         body = {}
         for name, values in body_vectors.items():
             values = np.asarray(values, dtype=float)
+    
             if values.shape != (n, 3) or not np.all(np.isfinite(values)):
                 raise ValueError(f"{name!r} must be a finite (N, 3) array.")
+    
             body[name] = values
     
         for value, name in [
@@ -3262,8 +3284,11 @@ class RigidBodySim:
         if not np.isfinite(frame_duration) or frame_duration < 0:
             raise ValueError("frame_duration must be nonnegative.")
     
+        if not 0 < coordinate_frame_scale < 1:
+            raise ValueError("coordinate_frame_scale must lie between 0 and 1.")
+    
         # --------------------------------------------------------
-        # Convert body components to spatial components
+        # Spatial representations
         # --------------------------------------------------------
         spatial = {
             name: np.einsum("nij,nj->ni", R, values)
@@ -3278,19 +3303,20 @@ class RigidBodySim:
         colors = {} if colors is None else colors
     
         palette = [
-            ("#1565C0", "#00897B"),  # Spatial blue; body teal
-            ("#222222", "#D81B60"),  # Spatial black; body pink
+            ("#1565C0", "#00897B"),
+            ("#222222", "#D81B60"),
             ("#E65100", "#7B1FA2"),
             ("#5D4037", "#455A64"),
         ]
     
         # --------------------------------------------------------
-        # Select interval and samples
+        # Selected interval and sampling
         # --------------------------------------------------------
         start = time[0] if t_start is None else float(t_start)
         end = time[-1] if t_end is None else float(t_end)
     
         selected = np.flatnonzero((time >= start) & (time <= end))
+    
         if selected.size == 0:
             raise ValueError("The selected interval contains no samples.")
     
@@ -3299,6 +3325,7 @@ class RigidBodySim:
         def sampled_indices(step):
             targets = np.arange(time[first], time[last], step)
             indices = np.searchsorted(time, targets)
+    
             return np.unique(
                 np.clip(np.r_[first, indices, last], first, last)
             )
@@ -3319,7 +3346,6 @@ class RigidBodySim:
     
         head_size = 0.10 * extent
     
-        # Each item creates a shaft, cone arrowhead, and trail.
         datasets = []
         for j, (name, values) in enumerate(body.items()):
             spatial_color, body_color = colors.get(
@@ -3339,9 +3365,9 @@ class RigidBodySim:
             ])
     
         # --------------------------------------------------------
-        # Trace construction
+        # Vector shafts, arrowheads, and trails
         # --------------------------------------------------------
-        def make_traces(k, initial=False):
+        def vector_traces(k, initial=False):
             if show_trails:
                 oldest = (
                     time[first]
@@ -3371,6 +3397,7 @@ class RigidBodySim:
     
                 if magnitude > 1e-12:
                     direction = tip / magnitude
+    
                     head = go.Cone(
                         x=[tip[0]], y=[tip[1]], z=[tip[2]],
                         u=[direction[0]],
@@ -3431,7 +3458,61 @@ class RigidBodySim:
             return traces
     
         # --------------------------------------------------------
-        # Figure and animation
+        # Coordinate-frame arrows
+        # --------------------------------------------------------
+        frame_length = coordinate_frame_scale * extent
+        frame_head_size = 0.055 * extent
+    
+        e_color = "#68737D"
+        b_color = "#C07800"
+    
+        def coordinate_traces(basis, symbol, color, initial=False):
+            traces = []
+    
+            for j, subscript in enumerate(["₁", "₂", "₃"]):
+                direction = basis[:, j]
+                tip = frame_length * direction
+    
+                shaft = go.Scatter3d(
+                    x=[0.0, tip[0]],
+                    y=[0.0, tip[1]],
+                    z=[0.0, tip[2]],
+                )
+    
+                head = go.Cone(
+                    x=[tip[0]], y=[tip[1]], z=[tip[2]],
+                    u=[direction[0]],
+                    v=[direction[1]],
+                    w=[direction[2]],
+                )
+    
+                if initial:
+                    shaft.update(
+                        mode="lines+text",
+                        line=dict(color=color, width=2),
+                        text=["", symbol + subscript],
+                        textposition="top center",
+                        textfont=dict(color=color, size=14),
+                        showlegend=False,
+                        hoverinfo="skip",
+                    )
+    
+                    head.update(
+                        anchor="tip",
+                        sizemode="absolute",
+                        sizeref=frame_head_size,
+                        colorscale=[[0, color], [1, color]],
+                        showscale=False,
+                        showlegend=False,
+                        hoverinfo="skip",
+                    )
+    
+                traces.extend([shaft, head])
+    
+            return traces
+    
+        # --------------------------------------------------------
+        # Initial figure
         # --------------------------------------------------------
         fig = make_subplots(
             rows=1, cols=2,
@@ -3440,39 +3521,86 @@ class RigidBodySim:
             horizontal_spacing=0.05,
         )
     
-        initial_traces = make_traces(frame_indices[0], initial=True)
+        k0 = frame_indices[0]
+        initial_vectors = vector_traces(k0, initial=True)
     
         for j, dataset in enumerate(datasets):
             column = dataset[-1]
-            for trace in initial_traces[3*j:3*j + 3]:
+    
+            for trace in initial_vectors[3*j:3*j + 3]:
                 fig.add_trace(trace, row=1, col=column)
     
-        trace_indices = list(range(len(fig.data)))
+        vector_trace_indices = list(range(len(fig.data)))
+        moving_frame_indices = []
     
-        # Frames update geometry only, retaining trace styles and
-        # legend visibility settings.
-        fig.frames = [
-            go.Frame(
-                name=str(k),
-                data=make_traces(k),
-                traces=trace_indices,
+        if show_coordinate_frames:
+            # Fixed e-frame in the spatial panel.
+            for trace in coordinate_traces(
+                np.eye(3), "e", e_color, initial=True
+            ):
+                fig.add_trace(trace, row=1, col=1)
+    
+            # Fixed b-frame in the body panel.
+            for trace in coordinate_traces(
+                np.eye(3), "b", b_color, initial=True
+            ):
+                fig.add_trace(trace, row=1, col=2)
+    
+            # Rotating b-frame in the spatial panel.
+            first_axis_trace = len(fig.data)
+    
+            for trace in coordinate_traces(
+                R[k0], "b", b_color, initial=True
+            ):
+                fig.add_trace(trace, row=1, col=1)
+    
+            moving_frame_indices = list(
+                range(first_axis_trace, len(fig.data))
             )
-            for k in frame_indices
-        ]
     
+        # --------------------------------------------------------
+        # Animation frames: update geometry only
+        # --------------------------------------------------------
+        animated_indices = vector_trace_indices + moving_frame_indices
+    
+        frames = []
+        for k in frame_indices:
+            updates = vector_traces(k)
+    
+            if show_coordinate_frames:
+                updates.extend(
+                    coordinate_traces(R[k], "b", b_color)
+                )
+    
+            frames.append(
+                go.Frame(
+                    name=str(k),
+                    data=updates,
+                    traces=animated_indices,
+                )
+            )
+    
+        fig.frames = frames
+    
+        # --------------------------------------------------------
+        # Layout and playback controls
+        # --------------------------------------------------------
         def scene_layout(frame):
             return dict(
                 xaxis=dict(
                     title=f"{frame}₁ component",
-                    range=[-extent, extent], autorange=False,
+                    range=[-extent, extent],
+                    autorange=False,
                 ),
                 yaxis=dict(
                     title=f"{frame}₂ component",
-                    range=[-extent, extent], autorange=False,
+                    range=[-extent, extent],
+                    autorange=False,
                 ),
                 zaxis=dict(
                     title=f"{frame}₃ component",
-                    range=[-extent, extent], autorange=False,
+                    range=[-extent, extent],
+                    autorange=False,
                 ),
                 aspectmode="cube",
                 uirevision="keep-camera",
@@ -3493,8 +3621,10 @@ class RigidBodySim:
     
             legend=dict(
                 orientation="h",
-                x=0.5, xanchor="center",
-                y=-0.04, yanchor="top",
+                x=0.5,
+                xanchor="center",
+                y=-0.04,
+                yanchor="top",
                 font=dict(size=12),
                 groupclick="togglegroup",
                 uirevision="keep-visibility",
@@ -3503,15 +3633,18 @@ class RigidBodySim:
             updatemenus=[dict(
                 type="buttons",
                 direction="left",
-                x=0.5, xanchor="center",
-                y=-0.25, yanchor="top",
+                x=0.5,
+                xanchor="center",
+                y=-0.25,
+                yanchor="top",
                 buttons=[
                     dict(
                         label="Play",
                         method="animate",
                         args=[None, dict(
                             frame=dict(
-                                duration=frame_duration, redraw=True
+                                duration=frame_duration,
+                                redraw=True,
                             ),
                             transition=dict(duration=0),
                             fromcurrent=True,
@@ -3530,14 +3663,16 @@ class RigidBodySim:
                     dict(
                         label="Reset",
                         method="animate",
-                        args=[[str(frame_indices[0])], jump_options],
+                        args=[[str(k0)], jump_options],
                     ),
                 ],
             )],
     
             sliders=[dict(
                 active=0,
-                x=0.08, len=0.84, y=-0.13,
+                x=0.08,
+                len=0.84,
+                y=-0.13,
                 currentvalue=dict(prefix="Time: ", suffix=" s"),
                 steps=[
                     dict(
@@ -3554,797 +3689,3 @@ class RigidBodySim:
             fig.show()
     
         return fig, spatial
-
-
-
-######################
-    
-    # def runga_kutta_method(self, dt, Tmax, parameters, ICs):
-    #     """
-    #     Integrate a rigid body's pose and momenta with a **Lie-group RK4** stepper.
-
-    #     This integrator advances the composite state
-    #         X = [[R, o], omega, p, Xc]
-    #     over t ∈ [0, Tmax] using a fourth-order Runge–Kutta scheme that:
-    #     • updates attitude R ∈ SO(3) via a **left-increment** R ← exp(dt·ω̄) @ R
-    #         (preserves orthonormality by construction),
-    #     • updates translation, linear momentum, and auxiliary/controller state
-    #         with classical RK4 stage averaging.
-
-    #     ---------- State & Dynamics ----------
-    #     State layout:
-    #         R     : (3,3) rotation matrix (orthonormal, det=+1)
-    #         o     : (3,)  position
-    #         omega : (3,)  body angular velocity
-    #         p     : (3,)  linear momentum
-    #         Xc    : (...) auxiliary/controller state (any shape)
-
-    #     Required hooks on `self`:
-    #         rigid_body_system(parameters, t, X) -> tuple
-    #             Returns (theta, n, doto, dp, dspi, dXc) at (t, X), where
-    #             • theta = ||omega|| (scalar),
-    #             • n     = omega / ||omega|| (unit axis, zero if tiny),
-    #             • doto  = ȯ (linear velocity),
-    #             • dp    = ṗ (external/actuator forces),
-    #             • dspi  = spatial spin rate (time derivative of spatial angular momentum),
-    #             • dXc   = time derivative of Xc.
-    #             The product w := theta * n is treated as the **body angular rate** used
-    #             to build RK4 stage predictors on SO(3).
-    #         exp_map(v: (3,)) -> (3,3)
-    #             Exponential map on SO(3): exp_map(v) = exp(hat(v)).
-    #         r_from_quaternions / hat_matrix (optional elsewhere): not used here.
-
-    #     Parameters
-    #     ----------
-    #     dt : float
-    #         Fixed time step (seconds).
-    #     Tmax : float
-    #         Total simulated time horizon (seconds). The loop executes N=floor(Tmax/dt) steps.
-    #         Use ceil if you prefer to land exactly on Tmax.
-    #     parameters : dict
-    #         Model parameters; recognized keys:
-    #         • 'II' : (3,3) SPD body inertia matrix (default I3).
-    #         • Any additional keys are forwarded to `rigid_body_system`.
-    #     ICs : list/tuple
-    #         Initial composite state in the same layout as X: [[R0, o0], omega0, p0, Xc0].
-
-    #     Returns
-    #     -------
-    #     Xout : list
-    #         Sequence of states over the grid (length N+1), including the initial state `ICs`.
-    #         Each item has the layout [[R, o], omega, p, Xc].
-
-    #     Algorithm (per step)
-    #     --------------------
-    #     1) Evaluate k1 at (t, X).
-    #     2) Build stage predictor Y1 at t+dt/2 with exp(0.5·dt·w1) and Euler drifts; evaluate k2.
-    #     3) Build stage predictor Y2 at t+dt/2 with exp(0.5·dt·w2); evaluate k3.
-    #     4) Build stage predictor Y3 at t+dt with exp(dt·w3); evaluate k4.
-    #     5) Form RK4 weighted averages:
-    #         w̄   = (w1 + 2w2 + 2w3 + w4)/6,
-    #         d•̄  = (k1 + 2k2 + 2k3 + k4)/6 for each translational/momentum/controller rate.
-    #     6) Update:
-    #         R_new   = exp(dt·w̄) @ R,
-    #         o_new   = o   + dt·dō̄,
-    #         p_new   = p   + dt·dp̄,
-    #         spi_new = R II Rᵀ omega + dt·ds̄,
-    #         omega_new = R_new II⁻¹ R_newᵀ spi_new,
-    #         Xc_new  = Xc + dt·dXc̄.
-
-    #     Numerical Properties & Notes
-    #     ----------------------------
-    #     • SO(3) update is group-consistent and maintains RᵀR=I, det R=+1 up to machine precision.
-    #     • Stage times are (t, t+dt/2, t+dt/2, t+dt); weights (1,2,2,1)/6 (classical RK4).
-    #     • The angular stage vector w_i := theta_i n_i must represent a **body-frame** rate to
-    #     match the left-increment kinematics Ṙ = R·hat(omega_body).
-    #     • A small-angle safeguard is applied implicitly by exp_map; you may add an explicit check
-    #     if your exp_map assumes ||v|| > 0.
-
-    #     Caveats
-    #     -------
-    #     • If your dynamics produce **spatial** quantities, convert them to/from the body frame
-    #     consistently (this routine assumes body w_i and spatial momentum spin dynamics).
-    #     • The loop uses floor(Tmax/dt); consider adjusting if exact endpoint alignment is required.
-
-    #     Example
-    #     -------
-    #     >>> params = {'II': np.diag([0.1, 0.2, 0.3])}
-    #     >>> R0 = np.eye(3); o0 = np.zeros(3); omega0 = np.array([0.1, 0.0, 0.0])
-    #     >>> p0 = np.zeros(3); Xc0 = np.zeros(2)
-    #     >>> traj = sim.runga_kutta_method(0.01, 1.0, params, [[R0, o0], omega0, p0, Xc0])
-    #     >>> R1 = traj[-1][0][0]
-    #     >>> np.allclose(R1.T @ R1, np.eye(3), atol=1e-12)
-    #     True
-    #     """
-    #     II = parameters.get('II', np.eye(3))
-    #     invII = np.linalg.inv(II)
-
-    #     # steps: floor hits t in [0, N*dt); use ceil if you want to land on Tmax exactly
-    #     N = int(np.floor(Tmax / dt + 1e-12))
-    #     t0 = 0.0
-
-    #     X = ICs
-    #     Xout = [X]
-    #     self.state = ICs
-
-    #     for k in range(N):
-    #         t = t0 + k*dt
-    #         R, o, omega, p, Xc = X[0][0], X[0][1], X[1], X[2], X[3]
-
-    #         # k1 at (t, X)
-    #         th1, n1, do1, dp1, ds1, dXc1 = self.rigid_body_system(parameters, t, X)
-
-    #         # k2 from Y1 at t+dt/2
-    #         w1 = th1 * n1
-    #         Y1 = [[ self.exp_map(0.5*dt * w1) @ R, o + 0.5*dt*do1 ],
-    #             omega + 0.5*dt*w1, p + 0.5*dt*dp1, Xc + 0.5*dt*dXc1]
-    #         th2, n2, do2, dp2, ds2, dXc2 = self.rigid_body_system(parameters, t + 0.5*dt, Y1)
-
-    #         # k3 from Y2 at t+dt/2
-    #         w2 = th2 * n2
-    #         Y2 = [[ self.exp_map(0.5*dt * w2) @ R, o + 0.5*dt*do2 ],
-    #             omega + 0.5*dt*w2, p + 0.5*dt*dp2, Xc + 0.5*dt*dXc2]
-    #         th3, n3, do3, dp3, ds3, dXc3 = self.rigid_body_system(parameters, t + 0.5*dt, Y2)
-
-    #         # k4 from Y3 at t+dt
-    #         w3 = th3 * n3
-    #         Y3 = [[ self.exp_map(dt * w3) @ R, o + dt*do3 ],
-    #             omega + dt*w3, p + dt*dp3, Xc + dt*dXc3]
-    #         th4, n4, do4, dp4, ds4, dXc4 = self.rigid_body_system(parameters, t + dt, Y3)
-
-    #         # RK4 weights
-    #         w_bar   = (th1*n1 + 2*th2*n2 + 2*th3*n3 + th4*n4) / 6.0
-    #         do_bar  = (do1     + 2*do2    + 2*do3    + do4   ) / 6.0
-    #         dp_bar  = (dp1     + 2*dp2    + 2*dp3    + dp4   ) / 6.0
-    #         ds_bar  = (ds1     + 2*ds2    + 2*ds3    + ds4   ) / 6.0
-    #         dXc_bar = (dXc1    + 2*dXc2   + 2*dXc3   + dXc4  ) / 6.0
-
-    #         # group-consistent updates
-    #         theta = np.linalg.norm(w_bar)
-    #         if theta > 1e-12:
-    #             R_new = self.exp_map(dt * w_bar) @ R
-    #         else:
-    #             R_new = R
-
-    #         o_new   = o   + dt * do_bar
-    #         p_new   = p   + dt * dp_bar
-    #         spi_new = R @ II @ R.T @ omega + dt * ds_bar
-    #         omega_new = R_new @ invII @ R_new.T @ spi_new
-    #         Xc_new  = Xc + dt * dXc_bar
-
-    #         X = [[R_new, o_new], omega_new, p_new, Xc_new]
-    #         Xout.append(X)
-    #         self.state = X
-
-    #     self.trajectory = Xout
-    #     return Xout
-
-    # def _rk4_function(self, dtk, X_base, tk, Xk, parameters, invII=None):
-    #     """
-    #     One RK substep: advance a state Xk forward by dtk using dynamics at (tk, Xk).
-    #     Returns a new temporary state (R_next, o_next, omega_next, p_next, Xc_next)
-    #     built RELATIVE TO Xk (not X_base).
-    #     """
-    #     II = parameters.get('II', np.eye(3))
-    #     if invII is None:
-    #         invII = np.linalg.inv(II)
-
-    #     # dynamics at the stage point (tk, Xk)
-    #     theta, n, doto, dp, dspi, dXc = self.rigid_body_system(parameters, tk, Xk)
-
-    #     # unpack the STAGE BASE (use Xk as the reference)
-    #     Rk, ok   = Xk[0]
-    #     omegak   = Xk[1]
-    #     pk       = Xk[2]
-    #     Xck      = Xk[3]
-
-    #     # incremental rotation from stage angular vector w = theta*n
-    #     w = theta * n
-    #     R_next = self.exp_map(dtk * w) @ Rk
-
-    #     # advance translational/momentum/controller from STAGE BASE
-    #     o_next   = ok  + dtk * doto
-    #     p_next   = pk  + dtk * dp
-    #     spi_next = Rk @ II @ Rk.T @ omegak + dtk * dspi    # spatial angular momentum
-    #     omega_next = R_next @ invII @ R_next.T @ spi_next  # body rate at new frame
-    #     Xc_next = Xck + dtk * dXc
-
-    #     return [[R_next, o_next], omega_next, p_next, Xc_next]
-
-
-    # --- Rigid Body EKF --- OBSOLTE moved to EKF repo
-
-    # def set_sensor(self, fn: Callable[..., tuple]) -> None:
-    #     """
-    #     Register a **sensor callback** used to simulate/ingest IMU-like measurements.
-
-    #     The callback will be invoked by your code (e.g., inside tests or higher-level
-    #     loops) to produce:
-    #     - a 3-vector gyro reading, and
-    #     - two 3-vectors for the measured body-frame directions of two inertial axes
-    #         (by convention here: e1 and e3, but your implementation may choose them).
-
-    #     Expected callable signature
-    #     ---------------------------
-    #     fn(R: np.ndarray, omega_body: np.ndarray, *[, ...]) -> tuple
-    #         Parameters
-    #         ----------
-    #         R : (3,3) ndarray
-    #             Current attitude (body → inertial).
-    #         omega_body : (3,) ndarray
-    #             Body-frame angular velocity used to form the gyro measurement.
-    #         ... : optional keyword args
-    #             Noise stds, RNG handle, flags (e.g., renormalize), etc.
-
-    #         Returns
-    #         -------
-    #         Omega_meas : (3,) ndarray
-    #             Gyro measurement (usually `omega_body + noise`).
-    #         A_n_meas : (3,) ndarray
-    #             Noisy measurement of `Rᵀ e1` (direction #1 expressed in body frame).
-    #         A_g_meas : (3,) ndarray
-    #             Noisy measurement of `Rᵀ e3` (direction #2 expressed in body frame).
-
-    #     Notes
-    #     -----
-    #     - Your EKF’s measurement covariance `Σ_m` should be compatible with the
-    #     distribution of `A_n_meas` and `A_g_meas` produced by this function.
-    #     - If you dynamically choose the inertial axes (not strictly e1/e3), keep the
-    #     EKF’s H/S construction consistent with that choice.
-
-    #     Examples
-    #     --------
-    #     >>> def my_sensor(R, omega_body, sigma_omega=5e-3, sigma_dir=2e-2):
-    #     ...     # return (Omega_meas, A_n_meas, A_g_meas)
-    #     ...     ...
-    #     >>> rb.set_sensor(my_sensor)
-    #     """
-    #     self.sensor = fn
-
-    # def set_KF_innovation(self, fn: Callable[..., np.ndarray]) -> None:
-    #     """
-    #     Register the **innovation function** L = y - ŷ used by the EKF update.
-
-    #     The callback computes the stacked residual for two direction measurements.
-    #     It must return a column vector shaped (6,1) (or a 1-D array convertible to that),
-    #     consistent with `H ∈ ℝ^{6×3}`.
-
-    #     Expected callable signature
-    #     ---------------------------
-    #     fn(R_pred_minus: np.ndarray, A_n: np.ndarray, A_g: np.ndarray) -> np.ndarray
-    #         Parameters
-    #         ----------
-    #         R_pred_minus : (3,3) ndarray
-    #             Predicted-minus attitude used to form the predicted measurements.
-    #         A_n : (3,) ndarray
-    #             Measured body-frame direction of inertial axis #1 (e.g., `Rᵀ e1`).
-    #         A_g : (3,) ndarray
-    #             Measured body-frame direction of inertial axis #2 (e.g., `Rᵀ e3`).
-
-    #         Returns
-    #         -------
-    #         L : (6,1) ndarray
-    #             Innovation (residual) stacked as:
-    #                 L = vec([A_n; A_g] - [R^-ᵀ e1; R^-ᵀ e3])
-
-    #     Notes
-    #     -----
-    #     - If you change which inertial axes are used (not strictly e1/e3), this
-    #     function must mirror that choice so that `ŷ` matches how H is built.
-    #     - Returning a 1-D array of length 6 is acceptable; it will be reshaped to (6,1)
-    #     by the EKF before multiplication.
-
-    #     Examples
-    #     --------
-    #     >>> def my_innovation(Rm, A_n, A_g):
-    #     ...     e1 = np.array([1.,0.,0.]); e3 = np.array([0.,0.,1.])
-    #     ...     y      = np.vstack([A_n, A_g])
-    #     ...     y_pred = np.vstack([Rm.T @ e1, Rm.T @ e3])
-    #     ...     return (y - y_pred).reshape(-1, 1)
-    #     >>> rb.set_KF_innovation(my_innovation)
-    #     """
-    #     self.kf_innovation = fn
-
-    # def _linearization_attitude_kinematics(self, DeltaT: float, Omega: np.ndarray, R_for_H: np.ndarray):
-    #     """
-    #     A_k-1 = I 
-    #     G_k-1 = (DeltaT ** 0.5) * R @ Phi(-DeltaT * Omega)
-    #     H_k-1 = [ -R^T hat(e1) R ; -R^T hat(e2) R ; -R^T hat(e3) R ]  (stacked 6x3), using predicted-minus attitude.
-    #     Uses the identity R^T hat(e) R = hat(R^T e) for efficiency.
-    #     """
-    #     I3 = np.eye(3)
-    #     Omega = np.asarray(Omega, float).reshape(3,)
-    #     R = np.asarray(R_for_H, float).reshape(3, 3)
-
-    #     # A and G
-    #     A_km1 = np.eye(3) #self.exp_map(DeltaT * Omega) #
-    #     G_km1 = (DeltaT) * R @  self._Phi_SO3(-DeltaT * Omega) # sqrt Brownian
-
-    #     # H using e1 & e3
-    #     e1 = np.array([1., 0., 0.])
-    #     e2 = np.array([0., 1., 0.])
-    #     e3 = np.array([0., 0., 1.])
-    #     H1 = -self.hat_matrix(R.T @ e1) 
-    #     H2 = -self.hat_matrix(R.T @ e2) 
-    #     H3 = -self.hat_matrix(R.T @ e3)
-    #     H_km1 = np.vstack([H1, H2, H3])    # (9,3)
-
-    #     return A_km1, G_km1, H_km1
-
-    # # --- EKF predict/update (intrinsic, e1 & e3) ---
-
-    # def predict_update_attitude(
-    #     self,
-    #     DeltaT: float,
-    #     Omega_km1: np.ndarray,       # (3,) body angular velocity
-    #     R_previous: np.ndarray,      # (3,3) previous attitude (k-1)
-    #     P_previous: np.ndarray,      # (3,3) previous covariance (k-1)
-    #     Sigma_q: np.ndarray,         # (3,3) process noise cov (gyro PSD discretized)
-    #     Sigma_m: np.ndarray,         # (6,6) meas noise cov for stacked [R^T e1; R^T e3]
-    #     A_1_meas: np.ndarray,        # (3,) measured R^T e1
-    #     A_2_meas: np.ndarray,        # (3,) measured R^T e2
-    #     A_3_meas: np.ndarray,        # (3,) measured R^T e3
-    # ):
-    #     """
-    #     Intrinsic EKF on SO(3) with two direction measurements.
-
-    #     Discretization (ΔT in the correction):
-    #         R_k^- = R_{k-1} · exp(ΔT · Ω_{k-1})
-    #         P_k^- = A P_{k-1} A^T + G Σ_q G^T,    A = I - ΔT·hat(Ω_{k-1}),  G = √ΔT·I
-    #         H_k   = [ -hat(R_k^-T e1) ; -hat(R_k^-T e3) ]
-    #         K_k   = P_k^- H_k^T (H_k P_k^- H_k^T + Σ_m)^{-1}
-    #         R_k   = R_k^- · exp(ΔT · K_k (y_k - ŷ_k^-))
-    #         P_k   = (I - K_k H_k) P_k^- (I - K_k H_k)^T + K_k Σ_m K_k^T
-
-    #     Shapes:
-    #         Ω, delta: (3,),  R: (3,3),  P, Σ_q: (3,3),  Σ_m, S: (9,9),
-    #         H: (6,3),  K: (3,6),  innovation L: (6,1) or (6,)
-
-    #     Notes:
-    #         • Ω must be **body-frame** gyro rate to match A’s definition.
-    #         • Uses Joseph update and light symmetrization for numerical SPD robustness.
-    #     """
-    #     # --- shape checks
-    #     assert R_previous.shape == (3, 3)
-    #     assert P_previous.shape == (3, 3)
-    #     assert Sigma_q.shape == (3, 3)
-    #     assert Sigma_m.shape == (9, 9)
-    #     assert A_1_meas.shape == (3,)
-    #     assert A_2_meas.shape == (3,)
-    #     assert A_3_meas.shape == (3,)
-
-    #     I3 = np.eye(3)
-
-    #     # 1) State prediction
-    #     R_pred_minus = R_previous @ self.exp_map(DeltaT * Omega_km1) 
-
-    #     # 2) Linearize at predicted-minus attitude (H_k at R_k^-)
-    #     A_km1, G_km1, H_km1 = self._linearization_attitude_kinematics(DeltaT, Omega_km1, R_pred_minus)
-
-    #     # 3) Covariance prediction
-    #     P_pred_minus = A_km1 @ P_previous @ A_km1.T + G_km1 @ Sigma_q @ G_km1.T
-
-    #     # 4) Innovation 
-    #     L = self.kf_innovation(R_pred_minus, A_1_meas, A_2_meas, A_3_meas)
-
-    #     # 5) Kalman gain (stable solve; enforce symmetry + tiny jitter on S)
-    #     S = H_km1 @ P_pred_minus @ H_km1.T + Sigma_m
-    #     # Symmetrize for numerical stability
-    #     S = 0.5 * (S + S.T)
-    #     # Add a small jitter (size based on H_km1 output dimension)
-    #     S += 1e-12 * np.eye(S.shape[0])
-
-    #     # K = P^- H^T S^{-1}  via solve on S^T · K^T = (H P^-) → K = [(S^T)\(H P^-)]^T
-    #     K = DeltaT * np.linalg.solve(S.T, (H_km1 @ P_pred_minus)).T
-
-    #     # 6) correction with dt and clamp
-    #     # delta = (DeltaT * (K @ L)).reshape(3,)
-    #     delta = ((K @ L)).reshape(3,)
-    #     n = np.linalg.norm(delta)
-    #     if n > 0.2:       # ~11.5 deg cap
-    #         delta *= 0.2 / n
-    #     # R_pred = R_pred_minus @ self.exp_map(delta) #Left invariant outputs
-    #     R_pred = self.exp_map(delta) @ R_pred_minus #Right invariant outputs
-
-
-    #     # 7) Covariance update (Joseph + symmetrize)
-    #     IKH = (I3 - K @ H_km1)
-    #     P_pred = IKH @ P_pred_minus @ IKH.T + K @ Sigma_m @ K.T
-    #     P_pred = 0.5 * (P_pred + P_pred.T)
-
-    #     return R_pred, P_pred, K, H_km1, S
-
-    # def run_offline_EKF_analysis(self, trajectory, dt=0.01, 
-    #                             Sigma_q_factor=1.0, Sigma_m_factor=1.0,
-    #                             sigma_omega=5e-3, sigma_dir=2e-2,
-    #                             sigma_init_deg=10.0):
-    #     """
-    #     Run an offline attitude EKF over a simulated trajectory
-    #     and produce diagnostic plots.
-
-    #     Parameters
-    #     ----------
-    #     trajectory : list
-    #         List of simulation states [(X_k)], where each X_k contains
-    #         [ [R, o], omega, p, Xc ], i.e. rotation, angular velocity, etc.
-    #     dt : float
-    #         Time step [s].
-    #     Sigma_q : ndarray(3x3), optional
-    #         Process noise covariance. If None, default uses (sigma_omega**2)*I3.
-    #     Sigma_m : ndarray(9x9), optional
-    #         Measurement noise covariance. If None, default uses (sigma_dir**2)*I9.
-    #     sigma_omega, sigma_dir : float
-    #         Sensor noise standard deviations.
-    #     sigma_init_deg : float
-    #         Initial attitude uncertainty [deg].
-    #     """
-
-    #     # --- defaults ---
-    #     sigma_omega_discrete = sigma_omega /(dt**0.5) # Scaled to discrete time step
-    #     Sigma_q = Sigma_q_factor * (sigma_omega ** 2) * np.eye(3)
-    #     Sigma_m = Sigma_m_factor * (sigma_dir ** 2) * np.eye(9)
-
-    #     deg_to_rad = np.pi / 180.0
-    #     Sigma_p0 = (sigma_init_deg * deg_to_rad)**2 * np.eye(3)
-
-    #     # --- initial filter state ---
-    #     R_hat = trajectory[0][0][0]  # use true initial orientation
-    #     P_hat = Sigma_p0.copy()
-
-    #     # --- preallocate metrics ---
-    #     N = len(trajectory)
-    #     t = np.arange(N) * dt
-    #     err_deg, trace_err, lambda_max, ang_1sigma_deg = [], [], [], []
-
-    #     # --- helper: rotation angle from R ---
-    #     def angle_from_R(R):
-    #         c = (np.trace(R) - 1.0) * 0.5
-    #         c = float(np.clip(c, -1.0, 1.0))
-    #         return np.arccos(c)
-
-    #     # --- main loop ---
-    #     for k in range(N):
-    #         Xk = trajectory[k]
-    #         R_true = Xk[0][0]
-    #         omega_spatial = Xk[1]
-    #         omega_body = R_true.T @ omega_spatial
-
-    #         # noisy sensor measurements
-    #         Omega_meas, A_1_meas, A_2_meas, A_3_meas = self.sensor(
-    #             dt, R_true, omega_body, sigma_omega, sigma_dir
-    #         )
-
-    #         # EKF step
-    #         R_hat, P_hat, K, H, S = self.predict_update_attitude(
-    #             DeltaT=dt,
-    #             Omega_km1=Omega_meas,
-    #             R_previous=R_hat,
-    #             P_previous=P_hat,
-    #             Sigma_q=Sigma_q,
-    #             Sigma_m=Sigma_m,
-    #             A_1_meas=A_1_meas,
-    #             A_2_meas=A_2_meas,
-    #             A_3_meas=A_3_meas,
-    #         )
-
-    #         # attitude error metrics
-    #         R_err = R_hat.T @ R_true
-    #         err_deg.append(np.degrees(angle_from_R(R_err)))
-    #         trace_err.append(3.0 - np.trace(R_err))
-
-    #         # covariance quality
-    #         P_sym = 0.5 * (P_hat + P_hat.T)
-    #         w = np.linalg.eigvalsh(P_sym)
-    #         lam_max = float(w[-1])
-    #         lambda_max.append(lam_max)
-    #         ang_1sigma_deg.append(np.degrees(np.sqrt(max(lam_max, 0.0))))
-
-    #     # --- summary printout ---
-    #     print("==== Offline EKF Analysis ====")
-    #     print(f"Final attitude error: {err_deg[-1]:.3f} deg")
-    #     print(f"Median attitude error: {np.median(err_deg):.3f} deg")
-    #     print(f"Final trace error: {trace_err[-1]:.6f}")
-    #     print(f"Median trace error: {np.median(trace_err):.6f}")
-    #     print(f"Final √λ_max(P): {ang_1sigma_deg[-1]:.3f} deg (1σ equivalent)")
-
-    #     # --- plots ---
-    #     # 1. Trace error vs time
-    #     fig_line = go.Figure()
-    #     fig_line.add_trace(go.Scatter(x=t, y=trace_err, mode="lines",
-    #                                 name="ε_tr = 3 - tr(R_trueᵀ R_hat)"))
-    #     fig_line.update_layout(
-    #         title="Trace misalignment vs time (offline EKF on simulated trajectory)",
-    #         xaxis_title="Time (s)",
-    #         yaxis_title="Trace error (0 = perfect alignment)",
-    #     )
-
-    #     # 2. Histogram of trace error
-    #     fig_hist = go.Figure()
-    #     fig_hist.add_trace(go.Histogram(x=trace_err, nbinsx=50, name="trace error"))
-    #     fig_hist.update_layout(
-    #         title="Histogram of trace misalignment (offline EKF)",
-    #         xaxis_title="Trace error",
-    #         yaxis_title="Count",
-    #         bargap=0.05,
-    #     )
-
-    #     # 3. Covariance eigenvalues
-    #     fig_cov = go.Figure()
-    #     fig_cov.add_trace(go.Scatter(x=t, y=lambda_max, mode="lines", name="λ_max(P) [rad²]"))
-    #     fig_cov.add_trace(go.Scatter(x=t, y=ang_1sigma_deg, mode="lines",
-    #                                 name="√λ_max(P) [deg]", yaxis="y2"))
-    #     fig_cov.update_layout(
-    #         title="Covariance magnitude over time (offline EKF)",
-    #         xaxis_title="Time (s)",
-    #         yaxis=dict(title="Largest eigenvalue λ_max(P) [rad²]"),
-    #         yaxis2=dict(title="1σ angle √λ_max(P) [deg]", overlaying="y", side="right"),
-    #         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0)
-    #     )
-
-    #     # show
-    #     fig_line.show()
-    #     fig_hist.show()
-    #     fig_cov.show()
-
-    #     return dict(
-    #         time=t,
-    #         err_deg=np.array(err_deg),
-    #         trace_err=np.array(trace_err),
-    #         lambda_max=np.array(lambda_max),
-    #         ang_1sigma_deg=np.array(ang_1sigma_deg),
-    #         figs=(fig_line, fig_hist, fig_cov),
-    #     )
-
-    # def auto_tune_EKF(self, trajectory, Sigma_p0,
-    #                 sigma_omega=5e-3, sigma_dir=2e-2,
-    #                 dt=0.01, steps=10000,
-    #                 omega_body=None,
-    #                 q_scales=[0.1, 1.0, 10.0, 100.0],
-    #                 m_scales=[0.01, 0.1, 1.0, 10.0],
-    #                 verbose=True):
-    #     """
-    #     Auto-tune EKF by sweeping over Sigma_q and Sigma_m scales.
-    #     Evaluates performance based on final and median attitude RMSE.
-
-    #     Parameters
-    #     ----------
-    #     trajectory : ndarray
-    #         The trajectory.
-    #     Sigma_p0 : ndarray(3x3)
-    #         Initial covariance.
-    #     sigma_omega, sigma_dir : float
-    #         Sensor noise standard deviations (gyro, direction).
-    #     dt : float
-    #         Time step [s].
-    #     omega_body : ndarray(3,), optional
-    #         Constant body angular velocity [rad/s]; if None → [1,1,1].
-    #     q_scales, m_scales : list of floats
-    #         Multiplicative scales for Sigma_q and Sigma_m.
-    #     verbose : bool
-    #         Print intermediate results.
-
-    #     Returns
-    #     -------
-    #     best_config : tuple (q_scale, m_scale)
-    #     results : list of tuples (q_scale, m_scale, final_err, median_err)
-    #     """
-    #     sigma_omega_discrete = sigma_omega / (dt**0.5) #Scaled to discrete time step
-    #     # --- search results ---
-    #     best_config = None
-    #     best_score = np.inf
-    #     results = []
-
-    #     for q_scale in q_scales:
-    #         for m_scale in m_scales:
-    #             # Covariances
-    #             Sigma_q = q_scale * (sigma_omega ** 2) * np.eye(3)
-    #             Sigma_m = m_scale * (sigma_dir ** 2) * np.eye(9)
-
-    #             # Initialize filter
-    #             R_hat = deepcopy(trajectory[0][0][0])  # initial attitude
-    #             P_hat = Sigma_p0.copy()
-
-    #             # Metrics
-    #             err_deg = []
-
-    #             for Xk in trajectory:
-    #                 R_true = Xk[0][0]
-    #                 omega_spatial = Xk[1]
-    #                 omega_body_k = R_true.T @ omega_spatial
-
-    #                 # generate noisy measurements
-    #                 Omega_meas, A_1_meas, A_2_meas, A_3_meas = self.sensor(
-    #                     dt, R_true, omega_body_k, sigma_omega, sigma_dir
-    #                 )
-
-    #                 # EKF predict + update
-    #                 R_hat, P_hat, *_ = self.predict_update_attitude(
-    #                     DeltaT=dt,
-    #                     Omega_km1=Omega_meas,
-    #                     R_previous=R_hat,
-    #                     P_previous=P_hat,
-    #                     Sigma_q=Sigma_q,
-    #                     Sigma_m=Sigma_m,
-    #                     A_1_meas=A_1_meas,
-    #                     A_2_meas=A_2_meas,
-    #                     A_3_meas=A_3_meas,
-    #                 )
-
-    #                 # compute attitude error
-    #                 R_err = R_hat.T @ R_true
-    #                 c = np.clip((np.trace(R_err) - 1.0) * 0.5, -1.0, 1.0)
-    #                 angle_rad = np.arccos(c)
-    #                 err_deg.append(np.degrees(angle_rad))
-
-    #             # summarize
-    #             final_err = err_deg[-1]
-    #             median_err = np.median(err_deg)
-    #             score = final_err + median_err
-
-    #             results.append((q_scale, m_scale, final_err, median_err))
-
-    #             if verbose:
-    #                 print(f"[q={q_scale:.2e}, m={m_scale:.2e}] Final: {final_err:.3f}°, Median: {median_err:.3f}°")
-
-    #             if score < best_score:
-    #                 best_score = score
-    #                 best_config = (q_scale, m_scale)
-
-    #     print("\n✅ Best configuration found:")
-    #     print(f"Sigma_q = {best_config[0]:.2e} × base (σ_ω² I₃)")
-    #     print(f"Sigma_m = {best_config[1]:.2e} × base (σ_dir² I₉)")
-
-    #     return best_config, results
-
-##### Dont Delete
-
-
-    # def runga_kutta_method(self, dt, Tmax, parameters, ICs):
-    #     """
-    #     Integrate rigid-body pose and momenta with a Lie-group RK4-like stepper.
-
-    #     This routine advances the composite state
-    #         X = [[R, o], omega, p, Xc]
-    #     over t ∈ [0, Tmax] with step size `dt`, where:
-    #     - R ∈ ℝ^{3×3} is the attitude (rotation matrix, orthonormal),
-    #     - o ∈ ℝ^3 is the position,
-    #     - omega ∈ ℝ^3 is the body angular velocity,
-    #     - p ∈ ℝ^3 is the linear momentum,
-    #     - Xc is an optional controller/auxiliary state (shape free).
-
-    #     Dynamics/hooks
-    #     --------------
-    #     The method relies on two helpers you provide elsewhere in the class:
-    #     • `rigid_body_system(parameters, t, X)` → tuple
-    #         (theta_omega, n_omega, doto, dp, dspi, dXc)
-    #         where:
-    #         - theta_omega = ‖omega‖ (scalar),
-    #         - n_omega = omega / ‖omega‖ (unit axis, or 0 if tiny),
-    #         - doto = ṙo (linear velocity),
-    #         - dp   = external + actuator forces,
-    #         - dspi = external + actuator torques (spatial spin rate),
-    #         - dXc  = derivative of controller/aux state.
-    #     • `_rk4_function(dtk, X, tk, Xk, parameters)`:
-    #         returns an intermediate state used as RK stages.
-
-    #     Model parameters
-    #     ----------------
-    #     parameters : dict
-    #         - 'M'  (float)  : mass (default 1.0 if absent)
-    #         - 'II' (3×3 SPD): body inertia matrix (default I₃)
-    #         Any extra keys are passed through to your dynamics/controller.
-    #     ICs : list-like
-    #         Initial state in the same composite format as X:
-    #             ICs = [[R0, o0], omega0, p0, Xc0]
-
-    #     Algorithm (per step)
-    #     --------------------
-    #     1) Build three intermediate stage states with `_rk4_function`:
-    #         Y1 = _rk4_function(0.5·dt, X, t,          X,  parameters)
-    #         Y2 = _rk4_function(0.5·dt, X, t+0.5·dt,   Y1, parameters)
-    #         Y3 = _rk4_function(    dt, X, t+0.5·dt,   Y2, parameters)
-    #     Then evaluate `rigid_body_system` at [X, Y1, Y2, Y3] to obtain
-    #     four stage tuples (theta_i, n_i, doto_i, dp_i, dspi_i, dXc_i).
-
-    #     2) Rotational update on SO(3) (Lie-group increment):
-    #         omega_k ≈ (dt/6) · Σ_i (theta_i · n_i)     # stage-average angular velocity (unweighted sum)
-    #         q = (cos(‖omega_k‖/2), sin(‖omega_k‖/2)·hat(omega_k))
-    #         R ← r_from_quaternions(q) @ R              # left-multiply incremental rotation
-
-    #     NOTE: This implements a practical RK4-like angular increment; it is not a
-    #     strict classical RK4 weighting (1,2,2,1). See "Notes" below.
-
-    #     3) Translational/momentum/controller updates (stage means):
-    #         o  ← o  + dt · mean(doto_i)
-    #         p  ← p  + dt · mean(dp_i)
-    #         spi← (R_old II R_old^T)·omega_old + dt · mean(dspi_i)
-    #         Xc ← Xc + dt · mean(dXc_i)
-    #         omega ← (R II^{-1} R^T) · spi
-
-    #     4) Append the new state and continue.
-
-    #     Returns
-    #     -------
-    #     Xout : list
-    #         Sequence of states over the grid, including the initial state.
-    #         Length is len(np.arange(0, Tmax+dt, dt)) + 1.
-
-    #     Side effects
-    #     ------------
-    #     - Updates `self.state` each step to the most recent state.
-    #     - Stores the full trajectory in `self.trajectory` at the end.
-
-    #     Assumptions & requirements
-    #     --------------------------
-    #     - `II` must be symmetric positive definite; its inverse is computed once.
-    #     - The external/actuation effects are provided through your
-    #     `rigid_body_system` (which may internally call user-set hooks such as
-    #     `self.externalForceModel` and `self.actuator`).
-    #     - Small-angle handling for omega is robust via (theta, n) decomposition.
-
-    #     Notes
-    #     -----
-    #     • Rotation integration uses a Lie-group update (quaternion → R) to preserve
-    #     orthonormality of R exactly.
-    #     • Stage averaging for translation/momentum uses a simple arithmetic mean, and
-    #     rotational stage combination uses an unweighted sum in (dt/6)·Σ form.
-    #     If you require *strict* classical RK4 weights (1, 2, 2, 1), adapt the
-    #     stage accumulation accordingly.
-    #     • The time grid includes both 0 and Tmax (inclusive). With `dt` that does not
-    #     divide Tmax exactly, consider constructing the grid explicitly.
-
-    #     Example
-    #     -------
-    #     >>> params = {'M': 2.0, 'II': np.diag([0.1, 0.2, 0.3])}
-    #     >>> R0 = np.eye(3); o0 = np.zeros(3); omega0 = np.array([0.0, 0.0, 1.0])
-    #     >>> p0 = np.array([0.0, 0.0, 0.0]); Xc0 = np.zeros(3)
-    #     >>> ICs = [[R0, o0], omega0, p0, Xc0]
-    #     >>> traj = sim.runga_kutta_method(dt=0.01, Tmax=1.0, parameters=params, ICs=ICs)
-    #     >>> R1, o1 = traj[-1][0]
-    #     >>> np.allclose(R1.T @ R1, np.eye(3), atol=1e-12)
-    #     True
-    #     """
-
-    #     M = parameters.get('M',1)
-    #     II = parameters.get('II',np.eye(3))
-    #     invII = np.linalg.inv(II)
-    #     timeSteps = np.arange(0, Tmax+dt, dt)
-    #     X=ICs;
-    #     Xout=[X];
-
-    #     self.state=ICs
-    #     for t in timeSteps:
-    #         Y1 = self._rk4_function(0.5*dt, X, t, X, parameters)
-    #         Y2 = self._rk4_function(0.5*dt, X, t+0.5*dt, Y1, parameters)
-    #         Y3 = self._rk4_function(dt, X, t+0.5*dt, Y2, parameters)
-
-    #         values = [self.rigid_body_system(parameters, t+i*dt, X_j) for i, X_j in enumerate([X, Y1, Y2, Y3])]
-    #         thetas, n_omegas, dotos, dps, dspis, dXcs = zip(*values)
-
-    #         omegak = (dt/6.0) * sum(t * n for t, n in zip(thetas, n_omegas))
-    #         nomegak = omegak/np.linalg.norm(omegak) if np.linalg.norm(omegak) >= 0.0001 else np.array([0, 0, 0])
-    #         qomegak = np.concatenate(([np.cos(np.linalg.norm(omegak)/2)], np.sin(np.linalg.norm(omegak)/2) * nomegak))
-    #         Rk = self.r_from_quaternions(qomegak) @ X[0][0]
-
-    #         ok = X[0][1] + dt * np.mean(dotos)
-    #         pk = X[2] + dt * np.mean(dps)
-    #         spik = X[0][0] @ II @ X[0][0].T @ X[1] + dt * np.mean(dspis)
-    #         Xck = X[3] + dt * np.mean(dXcs)
-
-    #         omegak = Rk @ invII @ Rk.T @ spik
-    #         X = [[Rk, ok], omegak, pk, Xck]
-    #         Xout.append(X)
-    #         self.state=X
-    #     self.trajectory=Xout    
-    #     return Xout
-
-    # def _rk4_function(self, dtk, X, tk, Xk, parameters):
-    #     M, II = parameters['M'], parameters['II']
-    #     thetaomega1, nomega1, doto1, dp1, dspi1, dXc1 = self.rigid_body_system(parameters, tk, Xk)
-    #     qomega1 = np.concatenate(([np.cos(dtk*thetaomega1/2)], np.sin(dtk*thetaomega1/2) * nomega1))
-    #     R1 = self.r_from_quaternions(qomega1) @ X[0][0]
-    #     p1 = X[2] + dtk * dp1
-    #     spi1 = X[0][0] @ II @ X[0][0].T @ X[1] + dtk * dspi1
-    #     omega1 = R1 @ np.linalg.inv(II) @ R1.T @ spi1
-    #     X1 = [[R1, X[0][1] + dtk * doto1], omega1, p1, X[3] + dtk * dXc1]
-    #     return X1
