@@ -659,304 +659,79 @@ class RigidBodySim:
         self.actuator = fn
 
     def rigid_body_system(self, parameters, t, X):
+        """Return [speed, axis, doto, dp, dspi, dXc] at the given stage.
+
+        All returned rates are spatial, except for the auxiliary state.
+        spi is angular momentum about O' using inertial particle velocities.
+        Both callbacks return (moment ABOUT O', force) in spatial axes:
+            externalForceModel(parameters, X)
+            actuator(parameters, t, X, taue, fe)
+        Each may alternatively take the simulator as a leading argument.
+        An absent callback contributes zero. Read X, not self.state, in
+        callbacks and do not mutate the supplied arrays.
+
+        For an ideal pivot the reaction acts at O', with zero moment.
+        dp then includes that reaction; the reaction is dp - fe - fa.
         """
-        Models the spatial frame dynamics of a rigid body system.
+        from inspect import signature
+        import numpy as np
 
-        This method computes the time derivatives and other intermediate quantities
-        for a rigid body's state, based on the provided parameters and external forces/torques.
+        def v3(value):
+            value = np.asarray(value, dtype=float).reshape(3)
+            if not np.isfinite(value).all():
+                raise ValueError("Expected three finite components.")
+            return value
 
-        Args:
-            parameters (dict): A dictionary containing parameters for the rigid body system:
-                - 'CM' (numpy.ndarray): Center of mass position as a \(3 \times 1\) matrix.
-                - 'M' (float): Mass of the rigid body.
-            t (float): Current time (useful for time-dependent forces/torques).
-            X (list): State of the system, containing:
-                - \( X[0][0] \) (numpy.ndarray): Rotation matrix \( R \) (\(3 \times 3\)).
-                - \( X[1] \) (numpy.ndarray): Spatial angular velocity \( \omega \) (\(3 \times 1\)).
-                - \( X[2] \) (numpy.ndarray): Linear momentum r \( p \) (\(3 \times 1\)).
-
-        Returns:
-            list: A list of quantities for the rigid body dynamics:
-                - \( \thetaomega \) (float): Magnitude of spatial angular velocity \( \omega \).
-                - \( \nomega \) (numpy.ndarray): Normalized spatial angular velocity axis(\(3 \times 1\)).
-                - \( \doto \) (numpy.ndarray): Time derivative of the position (\(3 \times 1\)).
-                - \( dp \) (numpy.ndarray): Time derivative of linear momentum (\(3 \times 1\)).
-                - \( dspi \) (numpy.ndarray): Time derivative of spatial angular momentum (\(3 \times 1\)).
-                - \( dXc \) (numpy.ndarray): Time derivative of other external dynamics (\(3 \times 1\)).
-
-        Formula:
-            The equations are modeled as:
-            - \( \dot{o} = \frac{p}{M} \)
-            - \( \dot{p} = f_e + f_a \)
-            - \( \dot{\text{spi}} = \tau_e + \tau_a \)
-            - \( \omega = \text{angular velocity} \)
-
-        Example:
-            Input:
-            parameters = {'CM': [0, 0, 0], 'M': 10}
-            t = 0
-            X = [[[np.eye(3)], [1, 0, 0], [0, 1, 0]]]
-
-            Output:
-            - \( \thetaomega \): 1.0
-            - \( \nomega \): [1, 0, 0]
-            - \( \doto \): [0, 0.1, 0.1]
-            - \( dp \): ...
-            - ...
-
-        Notes:
-            - Requires user-defined `externalForceModel` and `actuator` functions to be registered.
-              external and actuator forces/torques.
-            - Spatial angular velocity \( \omega \) is normalized if its magnitude exceeds a small threshold.
-
-        """
-        taue = np.zeros(3); fe = np.zeros(3)
-        taua = np.zeros(3); fa  = np.zeros(3)
-
-        ext = getattr(self, "externalForceModel", None)
-        act = getattr(self, "actuator", None)
-
-        # Helper to coerce 3-vectors
-        def _v3(x):
-            x = np.asarray(x, dtype=float).reshape(-1)
-            if x.size != 3:
-                raise ValueError("Expected a 3-vector")
-            return x
-
-        # Call externalForceModel if provided
-        if callable(ext):
+        def load(callback, *args):
+            if not callable(callback):
+                return np.zeros(3), np.zeros(3)
+            # Check the signature BEFORE calling. Never retry on an error
+            # inside a callback (important for stateful controllers).
+            sig = signature(callback)
             try:
-                # bound method or function not expecting self explicitly
-                _taue, _fe = ext(parameters, X)
+                sig.bind(*args)
             except TypeError:
-                # free function expecting self as first arg
-                _taue, _fe = ext(self, parameters, X)
-            taue, fe = _v3(_taue), _v3(_fe)
+                args = (self, *args)
+                sig.bind(*args)
+            torque, force = callback(*args)
+            return v3(torque), v3(force)
 
-        # Call actuator if provided (uses taue/fe even if zeros)
-        if callable(act):
-            try:
-                _taua, _fa = act(parameters, t, X, taue, fe)
-            except TypeError:
-                _taua, _fa = act(self, parameters, t, X, taue, fe)
-            taua, fa = _v3(_taua), _v3(_fa)
+        M = float(parameters["M"])
+        barX = v3(parameters["CM"])
+        R = np.asarray(X[0][0], dtype=float)
+        omega, p = v3(X[1]), v3(X[2])
+        rCM = R @ barX
 
+        taue, fe = load(getattr(self, "externalForceModel", None),
+                        parameters, X)
+        taua, fa = load(getattr(self, "actuator", None),
+                        parameters, t, X, taue, fe)
+        tau = taue + taua
 
-        # Extract parameters
-        barX, M = parameters['CM'], parameters['M']
-
-        # Extract state variables
-        R = X[0][0]  # Rotation matrix
-        omega = X[1]  # Spatial angular velocity
-        p = X[2]  # Linear momentum
-
-        # Compute external and actuator forces and torques
-        if not (callable(ext) and callable(act)):
-            taue = taua = fe = fa = np.zeros(3)
+        if parameters.get("fixed_pivot", False):
+            # Ideal support: o is fixed but C generally accelerates.
+            # Euler's equation about the pivot gives spatial acceleration.
+            II = np.asarray(parameters["II"], dtype=float)
+            Omega = R.T @ omega
+            alpha = R @ np.linalg.solve(
+                II, R.T @ tau - np.cross(Omega, II @ Omega)
+            )
+            doto = np.zeros(3)
+            dp = M * (np.cross(alpha, rCM)
+                      + np.cross(omega, np.cross(omega, rCM)))
         else:
-            taue, fe = ext(self, parameters, X)  # External forces and torques
-            taua, fa = act(self, parameters, t, X, taue, fe)  # Actuator forces and torques
+            # p = M * (doto + omega x rCM). For barX = 0, doto = p/M.
+            doto = p / M - np.cross(omega, rCM)
+            dp = fe + fa
 
-        # Compute time derivatives of position, momentum, and spin
-        doto = p / M  # Time derivative of position
-        dp = fe + fa  # Time derivative of linear momentum
-        dspi = taue + taua  # Time derivative of spin
+        # The transport term is zero for a fixed pivot or CM origin.
+        dspi = tau + np.cross(p, doto)
+        dXc = np.zeros_like(X[3], dtype=float)
+        speed = float(np.linalg.norm(omega))
+        axis = omega / speed if speed > 0 else np.zeros(3)
+        return [speed, axis, doto, dp, dspi, dXc]
 
-        # External dynamics (can be expanded with a controller model)
-        dXc = np.array([0., 0., 0.])
 
-        # Compute angular velocity properties
-        if np.linalg.norm(omega) >= 0.0001:  # Avoid division by zero
-            nomega = omega / np.linalg.norm(omega)  # Normalized angular velocity
-            thetaomega = np.linalg.norm(omega)  # Magnitude of angular velocity
-        else:  # Handle case of negligible angular velocity
-            nomega = np.array([0, 0, 0])
-            thetaomega = 0
-
-        # Return computed quantities
-        return [thetaomega, nomega, doto, dp, dspi, dXc]
-
-    def animate_2D_scatter_plot(self, x, YY, xlabel, ylabel, title):
-        """
-        Creates an animated 2D scatter plot using Plotly.
-
-        This method visualizes a series of 2D data points as an animation, where the y-values
-        evolve over time for a fixed set of x-values. It is useful for illustrating dynamic
-        changes in data over time.
-
-        Args:
-            x (numpy.ndarray): A 1D array representing the x-axis values.
-            YY (numpy.ndarray): A 2D array where each row represents the y-values at a specific
-                                time step, and columns correspond to the x-values.
-            xlabel (str): Label for the x-axis.
-            ylabel (str): Label for the y-axis.
-            title (str): Title for the animated plot.
-
-        Returns:
-            plotly.graph_objects.Figure: A Plotly figure object containing the animated scatter plot.
-
-        Example:
-            Input:
-            x = np.linspace(0, 10, 100)  # x-values
-            YY = np.array([np.sin(x + t) for t in np.linspace(0, 2 * np.pi, 50)])  # y-values evolve over time
-            xlabel = "X-axis"
-            ylabel = "Y-axis"
-            title = "Animated 2D Scatter Plot"
-
-            Output:
-            A Plotly animated scatter plot showing the evolution of the sine wave over time.
-
-        Notes:
-            - The animation buttons are included by default in the plot layout.
-            - The range of the y-axis is automatically determined based on the data in `YY`.
-
-        """
-        # Define the layout of the plot
-        layout = go.Layout(
-            xaxis={'title': xlabel},  # Label for the x-axis
-            yaxis={'title': ylabel, 'range': [1.1 * YY.min(), 1.1 * YY.max()]},  # Label and range for the y-axis
-            title={'text': title, 'y': 0.9, 'x': 0.5, 'xanchor': 'center', 'yanchor': 'top'},  # Title styling
-            scene=dict(aspectratio=dict(x=1, y=1)),  # Maintain aspect ratio
-            hovermode="closest",  # Display closest data point information
-            updatemenus=[dict(
-                type="buttons",
-                buttons=[
-                    dict(
-                        label="Play",  # Animation play button
-                        method="animate",
-                        args=[None]
-                    )
-                ]
-            )]
-        )
-
-        # Create frames for each time step in YY
-        frames = [go.Frame(data=[go.Scatter(x=x, y=y)]) for y in YY]
-
-        # Initialize the figure with the first frame's data and the layout
-        fig = go.Figure(data=[go.Scatter(x=x, y=YY[0, :])], layout=layout, frames=frames)
-
-        # Return the figure object (can be displayed using fig.show())
-        return fig
-
-    def simulate_dy_system(self, dynamic_system_model, t_max, dt, x0, sys_para, fig_title, x_label, y_label):
-        """
-        Simulates the dynamics of a system using a numerical solver and visualizes the results.
-
-        This method solves a system of differential equations defined by a user-provided
-        dynamic system model, using initial conditions and system parameters. The solution
-        is plotted over time for visualization.
-
-        Args:
-            dynamic_system_model (function): The function defining the system's dynamics.
-                                            It should return \( \frac{dx}{dt} \) given
-                                            the current state, time, and parameters.
-            t_max (float): The total simulation time.
-            dt (float): The time step for the simulation.
-            x0 (numpy.ndarray): Initial state of the system (\( n \times 1 \) matrix or array).
-            sys_para (any): Parameters for the dynamic system model, passed as an argument to the function.
-            fig_title (str): Title for the generated plot.
-            x_label (str): Label for the x-axis of the plot (typically time).
-            y_label (str): Label for the y-axis of the plot (state variables).
-
-        Returns:
-            tuple: A tuple containing:
-                - t (numpy.ndarray): The array of time points.
-                - sol (numpy.ndarray): The solution matrix where each row corresponds to
-                                      the state vector at a specific time.
-                - fig (plotly.graph_objects.Figure): The Plotly figure object showing the simulation results.
-
-        Example:
-            Input:
-            dynamic_system_model = LinearSystemModel  # A predefined dynamic model
-            t_max = 10  # Simulate for 10 seconds
-            dt = 0.1  # Time step of 0.1 seconds
-            x0 = [1, 0]  # Initial state
-            sys_para = [[0, 1], [-1, -2]]  # System matrix A
-            fig_title = "System Dynamics"
-            x_label = "Time (s)"
-            y_label = "State Variables"
-
-            Output:
-            - Time array \( t \)
-            - Solution matrix \( sol \)
-            - Plotly figure showing the state variables over time
-
-        Notes:
-            - The `dynamic_system_model` must accept parameters in the form
-              `(state_vector, time, system_parameters)`.
-            - Uses `scipy.integrate.odeint` for numerical integration.
-            - Visualization is done using Plotly, with each state variable plotted as a line.
-
-        """
-        # Generate time points for the simulation
-        t = np.linspace(0, t_max, int(t_max / dt + 1))
-
-        # Solve the system of differential equations
-        sol = odeint(dynamic_system_model, x0, t, args=(sys_para,))
-
-        # Create a Plotly figure for visualization
-        fig = go.Figure()
-
-        # Add a line plot for each state variable
-        for sol_col in sol.T:
-            fig.add_trace(go.Scatter(x=t, y=sol_col, mode='lines+markers'))
-
-        # Update the figure layout with titles and axis labels
-        fig.update_layout(
-            title=fig_title,
-            xaxis=dict(title=x_label),
-            yaxis=dict(title=y_label)
-        )
-
-        # Display the figure
-        fig.show()
-
-        # Return the time points, solution matrix, and figure
-        return t, sol, fig
-
-    def LinearSystemModel(self, X, t, A):
-        """
-        Represents a linear dynamic system model.
-
-        This function defines the evolution of a linear system over time using the
-        state-space representation. It calculates the time derivative of the state
-         \( X \) given the system matrix \( A \).
-
-        Args:
-            X (numpy.ndarray): A \( n \times 1 \) matrix (or list/array of \( n \) elements)
-                              representing the state of the system.
-            t (float): Time variable (not used in the calculation but required for compatibility
-                      with ODE solvers).
-            A (numpy.ndarray): A \( n \times n \) matrix representing the system matrix that defines
-                              the linear dynamics.
-
-        Returns:
-            numpy.ndarray: The time derivative of the state \( dX/dt \), computed as \( A \cdot X \).
-
-        Formula:
-            The system is modeled as:
-            \[
-            \frac{dX}{dt} = A \cdot X
-            \]
-
-        Example:
-            Input:
-            X = [1, 2]
-            t = 0  # Time (not used in this example)
-            A = [[0, 1], [-1, -2]]  # System matrix
-
-            Output:
-            [-2, -5]  # Time derivative of the state vector
-
-        Notes:
-            - Ensure the dimensions of \( A \) and \( X \) are consistent (\( A \) should be square and
-              \( X \) should have the appropriate size).
-            - Commonly used in simulations of linear systems such as control systems and electrical circuits.
-        """
-        # Compute the time derivative of the state vector using the system matrix
-        dXdt = A @ X
-        return dXdt
 
     def cube_vertices(self, cube_dimensions):
         """
@@ -1943,178 +1718,100 @@ class RigidBodySim:
         return Xout
 
 
+        invII = np.linalg.inv(inertia)
 
-
-    def runga_kutta_method(self, dt, Tmax, parameters, ICs):
-        """
-        Fourth-order Runge–Kutta–Munthe-Kaas integration.
-    
-        Public state:
-            X = [[R, o], omega, p, Xc]
-    
-        Conventions:
-            R       : body-to-spatial rotation matrix
-            o       : position of the center of mass
-            omega   : SPATIAL angular velocity
-            p       : spatial linear momentum
-            Xc      : numerical auxiliary/controller state, any array shape
-            II      : constant body-frame inertia about the center of mass
-    
-        Internally integrates:
-            y = (a, o, p, spi, Xc)
-    
-        Here a is the local rotation increment, reset to zero at each
-        time step, and spi is spatial angular momentum:
-            R_stage = exp(hat(a)) @ R_base
-            omega   = R_stage @ invII @ R_stage.T @ spi
-    
-        Required hooks:
-            self.exp_map(a)
-                Returns exp(hat(a)); must handle a = 0.
-    
-            self.rigid_body_system(parameters, t, X)
-                Returns (theta, n, doto, dp, dspi, dXc).
-    
-                dspi must be the derivative of SPATIAL angular momentum.
-                theta and n are accepted but not used by this integrator.
-                The hook must evaluate the supplied stage state X without
-                modifying it or relying on self.state as its stage state.
-    
-        Timing:
-            Retains the original fixed-step convention:
-            N = floor(Tmax / dt), up to roundoff.
-            The final time is N * dt, which may be less than Tmax.
-    
-        Returns:
-            List of states, including a copy of the initial state.
-            Also sets self.state, self.trajectory, and self.times.
-    
-        For a fixed pivot, use inertia and angular momentum about the
-        pivot, with the corresponding dynamics hook.
-        """
-        if not np.isfinite(dt) or dt <= 0:
-            raise ValueError("dt must be finite and positive.")
-        if not np.isfinite(Tmax) or Tmax < 0:
-            raise ValueError("Tmax must be finite and nonnegative.")
-    
-        II = np.asarray(parameters.get("II", np.eye(3)), dtype=float)
-        invII = np.linalg.inv(II)
-    
-        # Copy inputs so the initial conditions are not modified.
+        # Copy public initial conditions; never overwrite the caller's ICs.
         R = np.array(ICs[0][0], dtype=float, copy=True)
-        o = np.array(ICs[0][1], dtype=float, copy=True)
-        omega = np.array(ICs[1], dtype=float, copy=True)
-        p = np.array(ICs[2], dtype=float, copy=True)
+        o = np.array(ICs[0][1], dtype=float, copy=True).reshape(3)
+        omega = np.array(ICs[1], dtype=float, copy=True).reshape(3)
         Xc = np.array(ICs[3], dtype=float, copy=True)
-    
-        # Spatial angular momentum is the variable we integrate.
-        spi = R @ II @ R.T @ omega
-    
-        X = [[R, o], omega, p, Xc]
-        Xout = [X]
-        self.state = X
-    
+        if (R.shape != (3, 3) or not np.isfinite(R).all()
+                or not np.allclose(R.T @ R, np.eye(3), atol=1e-7, rtol=0)
+                or np.linalg.det(R) <= 0):
+            raise ValueError("The initial rotation must belong to SO(3).")
+
+        rCM = R @ barX
+        if fixed:
+            p = M * np.cross(omega, rCM)
+            spi = R @ II @ R.T @ omega
+        else:
+            p = np.array(ICs[2], dtype=float, copy=True).reshape(3)
+            spi = R @ II_c @ R.T @ omega + np.cross(rCM, p)
+        if not all(np.isfinite(v).all() for v in (o, omega, p, spi, Xc)):
+            raise ValueError("The initial state must be finite.")
+
+        self.state = [[R, o], omega, p, Xc]
+        Xout = [self.state]
         N = int(np.floor(Tmax / dt + 1e-12))
-    
+
         def advance(base, slope, step):
-            """Add a scaled derivative to each local-state component."""
-            return tuple(
-                value + step * derivative
-                for value, derivative in zip(base, slope)
-            )
-    
+            return tuple(v + step * dv for v, dv in zip(base, slope))
+
         for k in range(N):
             t = k * dt
-    
-            # All stages use this same reference orientation R.
-            # The local rotation increment starts at zero.
+            # Use the same base orientation for all four stages.
             y0 = (np.zeros(3), o, p, spi, Xc)
-    
-            # Stage 1: derivative at the start of the step.
-            k1 = self._rk4_function(
-                t, y0, R, parameters, invII
-            )
-    
-            # Stage 2: midpoint of the straight-line predictor using k1.
+            k1 = self._rk4_function(t, y0, R, parameters, invII)
             y2 = advance(y0, k1, dt / 2)
-            k2 = self._rk4_function(
-                t + dt / 2, y2, R, parameters, invII
-            )
-    
-            # Stage 3: revised midpoint predictor, again based at y0.
+            k2 = self._rk4_function(t + dt / 2, y2, R, parameters, invII)
             y3 = advance(y0, k2, dt / 2)
-            k3 = self._rk4_function(
-                t + dt / 2, y3, R, parameters, invII
-            )
-    
-            # Stage 4: endpoint predictor based at y0.
+            k3 = self._rk4_function(t + dt / 2, y3, R, parameters, invII)
             y4 = advance(y0, k3, dt)
-            k4 = self._rk4_function(
-                t + dt, y4, R, parameters, invII
-            )
-    
-            # Average derivatives of (a, o, p, spi, Xc).
-            rate = tuple(
-                (d1 + 2 * d2 + 2 * d3 + d4) / 6
-                for d1, d2, d3, d4 in zip(k1, k2, k3, k4)
-            )
-    
+            k4 = self._rk4_function(t + dt, y4, R, parameters, invII)
+
+            rate = tuple((d1 + 2*d2 + 2*d3 + d4) / 6
+                         for d1, d2, d3, d4 in zip(k1, k2, k3, k4))
             a, o, p, spi, Xc = advance(y0, rate, dt)
-    
-            # Reconstruct the new orientation and spatial angular velocity.
+
+            # Reconstruct the public state at the end of the step.
             R = self.exp_map(a) @ R
-            omega = R @ invII @ R.T @ spi
-    
-            X = [[R, o], omega, p, Xc]
-            Xout.append(X)
-            self.state = X
-    
+            rCM = R @ barX
+            spin = spi if fixed else spi - np.cross(rCM, p)
+            omega = R @ invII @ R.T @ spin
+            if fixed:
+                # Enforce the velocity constraint algebraically, without drift.
+                p = M * np.cross(omega, rCM)
+
+            self.state = [[R, o], omega, p, Xc]
+            Xout.append(self.state)
+
         self.times = dt * np.arange(N + 1)
         self.trajectory = Xout
         return Xout
-    
-    
+
     def _rk4_function(self, tk, yk, R_base, parameters, invII):
+        """Evaluate one RKMK stage using the physical state at that stage.
+
+        invII is the inverse CM inertia for a general moving origin, or
+        the inverse pivot inertia for a constrained fixed pivot.
         """
-        Evaluate the local-state derivative at one RK4 stage.
-    
-        Arguments:
-            yk = (a, o, p, spi, Xc)
-            R_base = orientation at the START of the full time step
-    
-        Returns:
-            (da, doto, dp, dspi, dXc)
-    
-        This replaces the old helper: it evaluates a derivative,
-        rather than advancing a state.
-        """
+        import numpy as np
+
         a, o, p, spi, Xc = yk
-    
-        # Reconstruct the physical stage state.
+        fixed = parameters.get("fixed_pivot", False)
         R_stage = self.exp_map(a) @ R_base
-        omega_stage = R_stage @ invII @ R_stage.T @ spi
-    
+        rCM = R_stage @ np.asarray(parameters["CM"], dtype=float).reshape(3)
+        spin = spi if fixed else spi - np.cross(rCM, p)
+        omega_stage = R_stage @ invII @ R_stage.T @ spin
+        if fixed:
+            # Force and controller callbacks must see the actual momentum.
+            p = float(parameters["M"]) * np.cross(omega_stage, rCM)
+
         X_stage = [[R_stage, o], omega_stage, p, Xc]
-    
         _, _, doto, dp, dspi, dXc = self.rigid_body_system(
             parameters, tk, X_stage
         )
-    
-        # B(a, omega): local rotation-coordinate derivative.
+
+        # Inverse differential of exp for R = exp(hat(a)) @ R_base,
+        # truncated to the order needed for fourth-order accuracy.
         a_cross_omega = np.cross(a, omega_stage)
-        da = (
-            omega_stage
-            - 0.5 * a_cross_omega
-            + np.cross(a, a_cross_omega) / 12.0
-        )
-    
-        return (
-            da,
-            np.asarray(doto, dtype=float),
-            np.asarray(dp, dtype=float),
-            np.asarray(dspi, dtype=float),
-            np.asarray(dXc, dtype=float),
-        )    
+        da = (omega_stage - 0.5 * a_cross_omega
+              + np.cross(a, a_cross_omega) / 12.0)
+
+        return (da, np.asarray(doto, dtype=float).reshape(3),
+                np.asarray(dp, dtype=float).reshape(3),
+                np.asarray(dspi, dtype=float).reshape(3),
+                np.asarray(dXc, dtype=float))
 
 
     def simulating_a_cube(self, dt, Tmax, cubeDimensions, parameters,ICs):
@@ -3744,3 +3441,185 @@ class RigidBodySim:
             fig.show()
     
         return fig, spatial
+
+    def animate_2D_scatter_plot(self, x, YY, xlabel, ylabel, title):
+        """
+        Creates an animated 2D scatter plot using Plotly.
+
+        This method visualizes a series of 2D data points as an animation, where the y-values
+        evolve over time for a fixed set of x-values. It is useful for illustrating dynamic
+        changes in data over time.
+
+        Args:
+            x (numpy.ndarray): A 1D array representing the x-axis values.
+            YY (numpy.ndarray): A 2D array where each row represents the y-values at a specific
+                                time step, and columns correspond to the x-values.
+            xlabel (str): Label for the x-axis.
+            ylabel (str): Label for the y-axis.
+            title (str): Title for the animated plot.
+
+        Returns:
+            plotly.graph_objects.Figure: A Plotly figure object containing the animated scatter plot.
+
+        Example:
+            Input:
+            x = np.linspace(0, 10, 100)  # x-values
+            YY = np.array([np.sin(x + t) for t in np.linspace(0, 2 * np.pi, 50)])  # y-values evolve over time
+            xlabel = "X-axis"
+            ylabel = "Y-axis"
+            title = "Animated 2D Scatter Plot"
+
+            Output:
+            A Plotly animated scatter plot showing the evolution of the sine wave over time.
+
+        Notes:
+            - The animation buttons are included by default in the plot layout.
+            - The range of the y-axis is automatically determined based on the data in `YY`.
+
+        """
+        # Define the layout of the plot
+        layout = go.Layout(
+            xaxis={'title': xlabel},  # Label for the x-axis
+            yaxis={'title': ylabel, 'range': [1.1 * YY.min(), 1.1 * YY.max()]},  # Label and range for the y-axis
+            title={'text': title, 'y': 0.9, 'x': 0.5, 'xanchor': 'center', 'yanchor': 'top'},  # Title styling
+            scene=dict(aspectratio=dict(x=1, y=1)),  # Maintain aspect ratio
+            hovermode="closest",  # Display closest data point information
+            updatemenus=[dict(
+                type="buttons",
+                buttons=[
+                    dict(
+                        label="Play",  # Animation play button
+                        method="animate",
+                        args=[None]
+                    )
+                ]
+            )]
+        )
+
+        # Create frames for each time step in YY
+        frames = [go.Frame(data=[go.Scatter(x=x, y=y)]) for y in YY]
+
+        # Initialize the figure with the first frame's data and the layout
+        fig = go.Figure(data=[go.Scatter(x=x, y=YY[0, :])], layout=layout, frames=frames)
+
+        # Return the figure object (can be displayed using fig.show())
+        return fig
+
+    def simulate_dy_system(self, dynamic_system_model, t_max, dt, x0, sys_para, fig_title, x_label, y_label):
+        """
+        Simulates the dynamics of a system using a numerical solver and visualizes the results.
+
+        This method solves a system of differential equations defined by a user-provided
+        dynamic system model, using initial conditions and system parameters. The solution
+        is plotted over time for visualization.
+
+        Args:
+            dynamic_system_model (function): The function defining the system's dynamics.
+                                            It should return \( \frac{dx}{dt} \) given
+                                            the current state, time, and parameters.
+            t_max (float): The total simulation time.
+            dt (float): The time step for the simulation.
+            x0 (numpy.ndarray): Initial state of the system (\( n \times 1 \) matrix or array).
+            sys_para (any): Parameters for the dynamic system model, passed as an argument to the function.
+            fig_title (str): Title for the generated plot.
+            x_label (str): Label for the x-axis of the plot (typically time).
+            y_label (str): Label for the y-axis of the plot (state variables).
+
+        Returns:
+            tuple: A tuple containing:
+                - t (numpy.ndarray): The array of time points.
+                - sol (numpy.ndarray): The solution matrix where each row corresponds to
+                                      the state vector at a specific time.
+                - fig (plotly.graph_objects.Figure): The Plotly figure object showing the simulation results.
+
+        Example:
+            Input:
+            dynamic_system_model = LinearSystemModel  # A predefined dynamic model
+            t_max = 10  # Simulate for 10 seconds
+            dt = 0.1  # Time step of 0.1 seconds
+            x0 = [1, 0]  # Initial state
+            sys_para = [[0, 1], [-1, -2]]  # System matrix A
+            fig_title = "System Dynamics"
+            x_label = "Time (s)"
+            y_label = "State Variables"
+
+            Output:
+            - Time array \( t \)
+            - Solution matrix \( sol \)
+            - Plotly figure showing the state variables over time
+
+        Notes:
+            - The `dynamic_system_model` must accept parameters in the form
+              `(state_vector, time, system_parameters)`.
+            - Uses `scipy.integrate.odeint` for numerical integration.
+            - Visualization is done using Plotly, with each state variable plotted as a line.
+
+        """
+        # Generate time points for the simulation
+        t = np.linspace(0, t_max, int(t_max / dt + 1))
+
+        # Solve the system of differential equations
+        sol = odeint(dynamic_system_model, x0, t, args=(sys_para,))
+
+        # Create a Plotly figure for visualization
+        fig = go.Figure()
+
+        # Add a line plot for each state variable
+        for sol_col in sol.T:
+            fig.add_trace(go.Scatter(x=t, y=sol_col, mode='lines+markers'))
+
+        # Update the figure layout with titles and axis labels
+        fig.update_layout(
+            title=fig_title,
+            xaxis=dict(title=x_label),
+            yaxis=dict(title=y_label)
+        )
+
+        # Display the figure
+        fig.show()
+
+        # Return the time points, solution matrix, and figure
+        return t, sol, fig
+
+    def LinearSystemModel(self, X, t, A):
+        """
+        Represents a linear dynamic system model.
+
+        This function defines the evolution of a linear system over time using the
+        state-space representation. It calculates the time derivative of the state
+         \( X \) given the system matrix \( A \).
+
+        Args:
+            X (numpy.ndarray): A \( n \times 1 \) matrix (or list/array of \( n \) elements)
+                              representing the state of the system.
+            t (float): Time variable (not used in the calculation but required for compatibility
+                      with ODE solvers).
+            A (numpy.ndarray): A \( n \times n \) matrix representing the system matrix that defines
+                              the linear dynamics.
+
+        Returns:
+            numpy.ndarray: The time derivative of the state \( dX/dt \), computed as \( A \cdot X \).
+
+        Formula:
+            The system is modeled as:
+            \[
+            \frac{dX}{dt} = A \cdot X
+            \]
+
+        Example:
+            Input:
+            X = [1, 2]
+            t = 0  # Time (not used in this example)
+            A = [[0, 1], [-1, -2]]  # System matrix
+
+            Output:
+            [-2, -5]  # Time derivative of the state vector
+
+        Notes:
+            - Ensure the dimensions of \( A \) and \( X \) are consistent (\( A \) should be square and
+              \( X \) should have the appropriate size).
+            - Commonly used in simulations of linear systems such as control systems and electrical circuits.
+        """
+        # Compute the time derivative of the state vector using the system matrix
+        dXdt = A @ X
+        return dXdt
