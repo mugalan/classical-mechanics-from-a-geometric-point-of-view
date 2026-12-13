@@ -1159,88 +1159,143 @@ class RigidBodySim:
         height=650,
         show=True,
     ):
-        """
-        Animate rigid-body motion in synchronized spatial and body views.
-    
-        Left panel:
-            The block moves in the spatial frame e.
-            Spatial angular momentum pi and angular velocity omega are shown.
-            Thin body-frame axes are attached to the moving block.
-    
-        Right panel:
-            The block remains fixed in body coordinates.
-            Body angular momentum Pi and angular velocity Omega are shown.
-    
-        Click each legend entry to toggle its arrow, label, and trail together.
-        Animation updates preserve these visibility choices.
-    
-        Uses self.trajectory unless states is supplied. No integration is
-        performed. Each state must have the form:
-            X = [[R, o], omega, p, Xc]
-        where omega is SPATIAL angular velocity.
-    
-        The quantities are reconstructed as:
-            Omega = R.T @ omega
-            Pi    = II @ Omega
-            pi    = R @ Pi
-    
-        Parameters
-        ----------
-        cubeDimensions : dict
-            Dimensions and origin offsets accepted by cube_vertices.
-        parameters : dict
-            Contains 'II', the constant body-frame inertia tensor.
-            The body origin must be the center of mass or a fixed pivot,
-            with inertia and angular momentum taken about that point.
-        figTitle : str
-            Figure title.
-        states : sequence, optional
-            State history. Defaults to self.trajectory.
-        duration : float
-            Display duration per animation frame, in milliseconds.
-        stride : int
-            Display every stride-th state, including the final state.
-        show_trails : bool
-            Include accumulated arrow-tip paths.
-        trail_stride : int
-            Retain every trail_stride-th sample in each path.
-            The current tip is always included.
-        arrow_length : float, optional
-            Display length assigned to the largest angular-momentum magnitude.
-            Defaults to 1.5 times the largest block dimension.
-        angular_velocity_arrow_length : float, optional
-            Display length assigned to the largest angular-velocity magnitude.
-            Defaults to 1.15 times the largest block dimension.
-        body_opacity : float
-            Block opacity in [0, 1].
-        show_body_frame : bool
-            Draw thin body-frame axes in both panels.
-        width, height : int
-            Figure dimensions in pixels.
-        show : bool
-            Whether to display the figure.
-    
-        Returns
-        -------
-        plotly.graph_objects.Figure
-    
-        Notes
-        -----
-        Momentum and angular velocity use separate fixed display scales.
-        Each spatial/body pair shares its scale throughout the animation.
-    
-        Spatial arrows start at o; body arrows start at the body origin.
-        Spatial tip paths include any translation of o.
-    
-        Both panels use the same coordinate scale initially. Their cameras
-        can be manipulated independently.
-    
-        Legend text and symbols have fixed pixel sizes. They do not scale
-        with the 3D cameras. Browser zoom still scales the entire page.
-    
-        Growing trails increase animation size. Increase stride and/or
-        trail_stride for long simulations.
-        """
+    """
+    Animate rigid-body motion in synchronized spatial and body views.
+
+    Assumptions and applicability
+    ----------------------------
+    The body-fixed frame b must have its origin O' at either:
+
+        1. The center of mass, for general rigid-body motion involving
+           both translation and rotation.
+
+        2. A fixed pivot, for purely rotational rigid-body motion.
+           The pivot need not coincide with the center of mass.
+
+    The inertia matrix parameters['II'] must be taken about the
+    chosen origin O' and expressed in the body-fixed frame b.
+
+    In general, the body representation of angular momentum about
+    an arbitrary body-fixed origin is
+
+        Pi = II @ Omega + M * cross(CM, R.T @ doto)
+
+    where CM is the position of the center of mass relative to O',
+    expressed in b, and doto is the spatial velocity of O'.
+
+    The additional term vanishes in both supported cases:
+
+        CM   = 0    : origin at the center of mass
+        doto = 0    : origin at a fixed pivot
+
+    Hence, this method uses
+
+        Omega = R.T @ omega
+        Pi    = II @ Omega
+        pi    = R @ Pi
+
+    The method does not account for the additional angular momentum
+    contribution associated with an arbitrary moving body-fixed
+    origin away from the center of mass.
+
+    No parallel-axis transformation is performed internally.
+
+    Visualization
+    -------------
+    Left panel:
+        The block moves in the spatial frame e.
+        Spatial angular momentum pi and angular velocity omega
+        are shown together with the rotating body-frame axes.
+
+    Right panel:
+        The block remains fixed in body coordinates.
+        Body angular momentum Pi and angular velocity Omega
+        are shown.
+
+    Click each legend entry to toggle its arrow, label and trail
+    together. Animation updates preserve these visibility choices.
+
+    Uses self.trajectory unless states is supplied.
+    No numerical integration is performed.
+
+    Each state must have the form:
+
+        X = [[R, o], omega, p, Xc]
+
+    where omega is the spatial angular velocity.
+    Only R, o and omega are used by this method.
+    Linear momentum is not displayed.
+
+    Parameters
+    ----------
+    cubeDimensions : dict
+        Dimensions and origin offsets accepted by cube_vertices.
+        The geometric origin must agree with the origin about
+        which the inertia matrix is specified.
+
+    parameters : dict
+        Contains 'II', the constant, symmetric, positive-definite
+        body-frame inertia matrix about O'.
+
+    figTitle : str
+        Figure title.
+
+    states : sequence, optional
+        State history. Defaults to self.trajectory.
+
+    duration : float
+        Display duration per animation frame, in milliseconds.
+
+    stride : int
+        Display every stride-th state, including the final state.
+
+    show_trails : bool
+        Include accumulated arrow-tip paths.
+
+    trail_stride : int
+        Retain every trail_stride-th sample in each path.
+        The current tip is always included.
+
+    arrow_length : float, optional
+        Display length assigned to the largest angular-momentum
+        magnitude. Defaults to 1.5 times the largest block dimension.
+
+    angular_velocity_arrow_length : float, optional
+        Display length assigned to the largest angular-velocity
+        magnitude. Defaults to 1.15 times the largest block dimension.
+
+    body_opacity : float
+        Block opacity in [0, 1].
+
+    show_body_frame : bool
+        Draw body-frame axes in both panels.
+
+    width, height : int
+        Figure dimensions in pixels.
+
+    show : bool
+        Whether to display immediately.
+
+    Returns
+    -------
+    plotly.graph_objects.Figure
+
+    Notes
+    -----
+    Angular momentum and angular velocity use separate fixed
+    display scales. Each spatial/body pair shares the same scale
+    throughout the animation.
+
+    Spatial arrows originate at o, while body arrows originate
+    at the body-frame origin. Spatial arrow-tip paths therefore
+    include any translation of o.
+
+    Both panels initially use the same coordinate scale.
+    Their cameras can be manipulated independently.
+
+    Growing trails increase animation size. Increase stride
+    and/or trail_stride for long simulations.
+    """
         import numpy as np
         import plotly.graph_objects as go
     
