@@ -2,16 +2,33 @@
 requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
+
 [project]
 name = "rigid-body-sim"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.9"
-description = "A simple class for rigid body simulations."
+
+description = "Geometric mechanics, rigid-body simulation, intrinsic momentum-based PID control, and state estimation."
+
 readme = "README.md"
 license = { text = "MIT" }
-authors = [{ name = "Mugalan", email = "mugalan@gmail.com" }]
 
-# Put classifiers INSIDE [project]
+authors = [
+  { name = "Mugalan", email = "mugalan@gmail.com" }
+]
+
+keywords = [
+  "geometric-mechanics",
+  "rigid-body-dynamics",
+  "lie-groups",
+  "momentum",
+  "intrinsic-control",
+  "PID-control",
+  "constrained-mechanical-systems",
+  "state-estimation",
+  "simulation"
+]
+
 classifiers = [
   "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
@@ -21,10 +38,12 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Intended Audience :: Science/Research",
+  "Intended Audience :: Education",
   "Topic :: Scientific/Engineering",
+  "Topic :: Scientific/Engineering :: Mathematics",
+  "Topic :: Scientific/Engineering :: Physics"
 ]
 
-# Runtime deps your class actually imports
 dependencies = [
   "numpy>=2.0",
   "scipy>=1.10",
@@ -35,6 +54,7 @@ dependencies = [
   "simdkalman==1.0.2"
 ]
 
+
 [project.optional-dependencies]
 dev = [
   "pytest>=8",
@@ -44,11 +64,13 @@ dev = [
   "hatch>=1.12"
 ]
 
+
 [project.urls]
 Repository = "https://github.com/mugalan/classical-mechanics-from-a-geometric-point-of-view.git"
 
 
-# Hatchling build config
+# --- Hatchling build configuration ---
+
 [tool.hatch.build.targets.wheel]
 packages = ["sims"]
 
@@ -57,4 +79,3 @@ include = [
   "sims/**",
   "README.md"
 ]
-
