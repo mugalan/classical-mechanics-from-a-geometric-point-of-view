@@ -48,10 +48,8 @@ __version__ = _get_version()
 
 # --- Simulation and control ---
 
-from .rigid_body_sim import (
-    RigidBodySim,
-    MomentumPID
-)
+from .rigid_body_sim import RigidBodySim
+from .MomentumPID import MomentumPID
 
 
 # --- Estimation ---
