@@ -37,7 +37,7 @@ def _get_version() -> str:
         return "0.0.0"
 
     try:
-        return _pkg_version("sims")
+        return _pkg_version("rigid-body-sim")
 
     except PackageNotFoundError:
         return "0.0.0"
